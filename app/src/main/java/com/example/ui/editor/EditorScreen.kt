@@ -261,9 +261,13 @@ fun EditorScreen(
     val isImeVisible = imeBottom > 0
 
     val builtInKeyboardVisible = userWantsBuiltIn
+    val isEditorTextInputActive = currentScreen == "EDITOR" &&
+        !showStyleSheet && !showLanguagePicker && !showRenameDialog &&
+        !showTemplatesSheet && !showVoiceModelPicker && (editingKey == null)
 
     // Handle switching between In-App Custom Keyboard and System Keyboard
     LaunchedEffect(userWantsBuiltIn) {
+        if (!isEditorTextInputActive) return@LaunchedEffect
         if (isReadingMode) {
             keyboardController?.hide()
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -299,9 +303,9 @@ fun EditorScreen(
         }
     }
 
-    // Hide system keyboard if it somehow becomes visible while user is in custom keyboard mode
-    LaunchedEffect(userWantsBuiltIn, isImeVisible) {
-        if (userWantsBuiltIn && isImeVisible) {
+    // Hide system keyboard if it somehow becomes visible while user is actively editing in custom keyboard mode
+    LaunchedEffect(userWantsBuiltIn, isImeVisible, isEditorTextInputActive) {
+        if (isEditorTextInputActive && userWantsBuiltIn && isImeVisible) {
             keyboardController?.hide()
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             val windowToken = (context as? Activity)?.window?.decorView?.windowToken
@@ -313,14 +317,14 @@ fun EditorScreen(
 
     // Request focus on editor when note is opened/loaded initially (never automatically on exiting reading mode)
     LaunchedEffect(currentNote?.id) {
-        if (!isReadingMode) {
+        if (isEditorTextInputActive && !isReadingMode) {
             try { focusRequester.requestFocus() } catch (_: Exception) {}
         }
     }
 
     // Trigger explicit focus and keyboard when requested (e.g. Plus button or calendar empty date tap)
     LaunchedEffect(editorFocusTrigger) {
-        if (editorFocusTrigger > 0L && !isReadingMode) {
+        if (isEditorTextInputActive && editorFocusTrigger > 0L && !isReadingMode) {
             kotlinx.coroutines.delay(60)
             try {
                 focusRequester.requestFocus()
@@ -333,7 +337,7 @@ fun EditorScreen(
 
     // When entering reading mode, ensure focus is explicitly cleared and soft keyboard is hidden
     LaunchedEffect(isReadingMode) {
-        if (isReadingMode) {
+        if (isEditorTextInputActive && isReadingMode) {
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
         }

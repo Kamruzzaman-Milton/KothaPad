@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
@@ -29,17 +31,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.PreferencesManager
 
@@ -57,9 +63,24 @@ fun NoteRefinementSettingsSection(
     onResetPromptToDefault: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-    var modelIdDraft by remember(refineModelId) { mutableStateOf(refineModelId) }
-    var promptDraft by remember(customPrompt) { mutableStateOf(customPrompt) }
+    var modelIdDraft by rememberSaveable { mutableStateOf(refineModelId) }
+    var isModelDirty by rememberSaveable { mutableStateOf(false) }
+    var promptDraft by rememberSaveable { mutableStateOf(customPrompt) }
+    var isPromptDirty by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(refineModelId) {
+        if (!isModelDirty) {
+            modelIdDraft = refineModelId
+        }
+    }
+    LaunchedEffect(customPrompt) {
+        if (!isPromptDirty) {
+            promptDraft = customPrompt
+        }
+    }
 
     val badgeColor = if (hasGeminiKey) Color(0xFF2E7D32) else Color(0xFFF57C00)
     val badgeLabel = if (hasGeminiKey) "API Key: Saved" else "API Key: Missing"
@@ -129,10 +150,29 @@ fun NoteRefinementSettingsSection(
             // Independent Refinement Model ID field
             OutlinedTextField(
                 value = modelIdDraft,
-                onValueChange = { modelIdDraft = it },
+                onValueChange = {
+                    modelIdDraft = it
+                    isModelDirty = true
+                },
                 label = { Text("Refinement Model ID") },
                 placeholder = { Text(PreferencesManager.DEFAULT_REFINE_GEMINI_MODEL) },
+                supportingText = if (isModelDirty) {
+                    { Text("Unsaved change — press Done or tap Save Prompt & Settings") }
+                } else null,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        val trimmedModel = modelIdDraft.trim()
+                            .ifEmpty { PreferencesManager.DEFAULT_REFINE_GEMINI_MODEL }
+                        modelIdDraft = trimmedModel
+                        isModelDirty = false
+                        onRefineModelIdChange(trimmedModel)
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                        Toast.makeText(context, "Refinement model saved.", Toast.LENGTH_SHORT).show()
+                    }
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("refine_model_id_input")
@@ -150,7 +190,10 @@ fun NoteRefinementSettingsSection(
             // Spacious custom refinement prompt editor
             OutlinedTextField(
                 value = promptDraft,
-                onValueChange = { promptDraft = it },
+                onValueChange = {
+                    promptDraft = it
+                    isPromptDirty = true
+                },
                 label = { Text("Custom Refinement Prompt") },
                 minLines = 5,
                 maxLines = 12,
@@ -174,8 +217,12 @@ fun NoteRefinementSettingsSection(
                             .ifEmpty { PreferencesManager.DEFAULT_REFINE_PROMPT }
                         modelIdDraft = trimmedModel
                         promptDraft = trimmedPrompt
+                        isModelDirty = false
+                        isPromptDirty = false
                         onRefineModelIdChange(trimmedModel)
                         onCustomPromptChange(trimmedPrompt)
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
                         Toast.makeText(context, "Refinement prompt & settings saved.", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.testTag("refine_save_button")
@@ -192,6 +239,7 @@ fun NoteRefinementSettingsSection(
                 OutlinedButton(
                     onClick = {
                         promptDraft = PreferencesManager.DEFAULT_REFINE_PROMPT
+                        isPromptDirty = false
                         onResetPromptToDefault()
                         Toast.makeText(context, "Reset to default refinement prompt.", Toast.LENGTH_SHORT).show()
                     },

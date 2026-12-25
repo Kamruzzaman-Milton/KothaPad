@@ -467,9 +467,10 @@
       }
   }
   ```
-- **Immersive Mode Bounds**:
+- **Immersive Mode & Editor Focus Bounds**:
   - Immersive full-screen mode (hiding the Android system navigation bar) is strictly confined to Reading Mode on `EditorScreen`.
   - The navigation bar is immediately restored whenever navigating to Editing Mode, Calendar, Settings, or opening dialogs.
+  - `EditorScreen` keeps its background focus/keyboard-hide `LaunchedEffect`s gated on `isEditorTextInputActive` (`currentScreen == "EDITOR"` with no modal dialog/sheet open) so custom built-in keyboard mode never dismisses the Android system keyboard on `SettingsScreen`, other sub-screens, or dialogs. `SettingsScreen`'s `LazyColumn` applies `.consumeWindowInsets(padding).imePadding()` so bottom fields remain scrollable above the keyboard.
 
 ---
 
@@ -525,7 +526,7 @@
   - Compact model selector pill chip next to `TOOLBAR_ITEM_DICTATION_STATUS` (green/amber/red readiness dot + engine icon/short label; tap opens `VoiceModelPickerSheet`, long-press cycles next ready engine).
   - Single compact circular Batch/AI Voice Journal button (purple `#7C4DFF` accent ring) placed directly above the vertical side rail (preserving `railButtonOrder`) and beside the bottom cluster Mic button when side rail is disabled; drives `HorizontalRecordingWaveform` with `voiceJournalAudioLevelRms` during batch recording.
   - `VoiceJournalStatusBanner`: Inline status bar with elapsed timer, Pause/Resume, Cancel, Finish & Transcribe, progress indicator, cached-audio Retry, and queue/error notices; `EditorScreen` keeps screen on while active and disables swipe navigation while `VoiceModelPickerSheet` is open.
-  - Collapsible `"Voice Journal Engines (Offline & Cloud)"` section in `SettingsScreen.kt` (via `VoiceJournalSettingsSection.kt`) providing default engine chips (`Zipformer BN`, `Gemini API`), Gemini API key/model/Test Connection card with privacy notice, Sherpa-ONNX Zipformer BN SAF ZIP/folder import & delete card (showing distinct `"No Runtime"` red badge + 1-sentence setup instruction, `"Model Missing"` amber badge + `"Import ZIP"`, or `"Ready"` green badge), silence trimming/audio toggles & sliders, and Pending Offline Queue controls (`Retry All Now`, `Clear Failed`). `VoiceModelPickerSheet.kt` mirrors the exact same 3 readiness labels (`"No Runtime"`, `"Model Missing"` + `"Import ZIP"`, `"Ready"`).
+  - Collapsible `"Voice Journal Engines (Offline & Cloud)"` section in `SettingsScreen.kt` (via `VoiceJournalSettingsSection.kt`) providing default engine chips (`Zipformer BN`, `Gemini API`), Gemini API key/model/Test Connection card with privacy notice (`rememberSaveable` + dirty tracking for API key/model drafts, IME `Next`/`Done` actions saving Model ID directly, and unsaved-change hint), Sherpa-ONNX Zipformer BN SAF ZIP/folder import & delete card (showing distinct `"No Runtime"` red badge + 1-sentence setup instruction, `"Model Missing"` amber badge + `"Import ZIP"`, or `"Ready"` green badge), silence trimming/audio toggles & sliders, and Pending Offline Queue controls (`Retry All Now`, `Clear Failed`). `VoiceModelPickerSheet.kt` mirrors the exact same 3 readiness labels (`"No Runtime"`, `"Model Missing"` + `"Import ZIP"`, `"Ready"`).
   - `MainActivity.kt` closes `VoiceModelPickerSheet` at BackHandler Priority 2 and guards against accidental exit when `voiceJournalState` is `Recording`, `Paused`, `Trimming`, or `Transcribing`.
 
 ---
@@ -549,7 +550,7 @@
   - Emits `RefinementUiEvent` (`MissingApiKey`, `Refined`, `Failed`, `Cancelled`, `Blocked`).
 - **UI & BackHandler (`EditorTopBar.kt`, `EditorScreen.kt`, `NoteRefinementSettingsSection.kt`, `SettingsScreenHost.kt`, `SettingsScreen.kt`, `MainActivity.kt`)**:
   - Compact Refine `IconButton` (`testTag = "editor_refine_button"`, `Icons.Rounded.AutoFixHigh` / `CircularProgressIndicator`) in `EditorTopBar` between the Language pill and Share button; Snackbars offer `"Undo"` on success and `"Settings"` when the Gemini API key is missing.
-  - Dedicated `"AI Note Refinement (Gemini)"` section in `SettingsScreen` directly below `"Voice Journal Engines (Offline & Cloud)"` with API key status pill, Enable switch, Refinement Model ID field, Preserve Markdown switch, Custom Refinement Prompt editor, `"Save Prompt & Settings"`, and `"Reset to Default Prompt"`.
+  - Dedicated `"AI Note Refinement (Gemini)"` section in `SettingsScreen` directly below `"Voice Journal Engines (Offline & Cloud)"` with API key status pill, Enable switch, Refinement Model ID field (`rememberSaveable` + dirty flag so edits never revert to `gemini-2.5-flash` on recomposition/scroll, IME `Done` saves immediately, unsaved-change hint), Preserve Markdown switch, Custom Refinement Prompt editor (`rememberSaveable` + dirty flag), `"Save Prompt & Settings"`, and `"Reset to Default Prompt"`.
   - `MainActivity.kt` cancels active `RefinementState.Refining` on Back press (Priority 4) with Toast feedback.
 
 ---

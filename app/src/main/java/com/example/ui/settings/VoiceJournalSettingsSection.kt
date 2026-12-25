@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
@@ -52,14 +54,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -105,16 +111,25 @@ fun VoiceJournalSettingsSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(Unit) {
         onRefreshModels()
     }
 
-    var apiKeyDraft by remember { mutableStateOf("") }
-    var showApiKey by remember { mutableStateOf(false) }
-    var modelIdDraft by remember(geminiModelId) { mutableStateOf(geminiModelId) }
+    var apiKeyDraft by rememberSaveable { mutableStateOf("") }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var modelIdDraft by rememberSaveable { mutableStateOf(geminiModelId) }
+    var isModelDirty by rememberSaveable { mutableStateOf(false) }
     var isTestingGemini by remember { mutableStateOf(false) }
     var testResultText by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    LaunchedEffect(geminiModelId) {
+        if (!isModelDirty) {
+            modelIdDraft = geminiModelId
+        }
+    }
 
     var modelToDelete by remember { mutableStateOf<VoiceJournalEngineType?>(null) }
 
@@ -225,6 +240,7 @@ fun VoiceJournalSettingsSection(
                         Text(if (hasGeminiKey) "•••••••• (saved securely)" else "Paste AIza… key")
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showApiKey = !showApiKey }) {
@@ -243,11 +259,27 @@ fun VoiceJournalSettingsSection(
                     value = modelIdDraft,
                     onValueChange = {
                         modelIdDraft = it
+                        isModelDirty = true
                         testResultText = null
                     },
                     label = { Text("Model ID") },
                     placeholder = { Text("gemini-2.5-flash") },
+                    supportingText = if (isModelDirty) {
+                        { Text("Unsaved change — press Done or tap Save") }
+                    } else null,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val trimmedModel = modelIdDraft.trim().ifEmpty { "gemini-2.5-flash" }
+                            modelIdDraft = trimmedModel
+                            isModelDirty = false
+                            onGeminiModelIdChange(trimmedModel)
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            testResultText = true to "Model ID saved."
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("vj_gemini_model_input")
@@ -265,12 +297,15 @@ fun VoiceJournalSettingsSection(
                                 onSaveGeminiKey(apiKeyDraft.trim())
                                 apiKeyDraft = ""
                             }
-                            if (modelIdDraft.isNotBlank()) {
-                                onGeminiModelIdChange(modelIdDraft.trim())
-                            }
+                            val trimmedModel = modelIdDraft.trim().ifEmpty { "gemini-2.5-flash" }
+                            modelIdDraft = trimmedModel
+                            isModelDirty = false
+                            onGeminiModelIdChange(trimmedModel)
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
                             testResultText = true to "Saved securely in Android Keystore."
                         },
-                        enabled = apiKeyDraft.isNotBlank() || modelIdDraft.trim() != geminiModelId,
+                        enabled = apiKeyDraft.isNotBlank() || isModelDirty || modelIdDraft.trim() != geminiModelId,
                         modifier = Modifier.testTag("vj_gemini_save_button")
                     ) {
                         Text("Save")
@@ -291,6 +326,8 @@ fun VoiceJournalSettingsSection(
                     OutlinedButton(
                         onClick = {
                             val trimmedModel = modelIdDraft.trim().ifEmpty { "gemini-2.5-flash" }
+                            modelIdDraft = trimmedModel
+                            isModelDirty = false
                             onGeminiModelIdChange(trimmedModel)
                             if (apiKeyDraft.isNotBlank()) {
                                 onSaveGeminiKey(apiKeyDraft.trim())
