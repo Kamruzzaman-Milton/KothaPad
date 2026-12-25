@@ -20,6 +20,25 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
+function isValidApkFile(filePath) {
+  let fd = null;
+  try {
+    const stats = fs.statSync(filePath);
+    if (stats.size < 22) return false;
+    const tailLen = Math.min(stats.size, 65557);
+    const buf = Buffer.alloc(tailLen);
+    fd = fs.openSync(filePath, 'r');
+    fs.readSync(fd, buf, 0, tailLen, stats.size - tailLen);
+    return buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])) !== -1;
+  } catch (_) {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+}
+
 function resolveLatestApkPath() {
   const candidates = [
     path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
@@ -29,7 +48,7 @@ function resolveLatestApkPath() {
   let bestMtime = 0;
   for (const candidate of candidates) {
     try {
-      if (fs.existsSync(candidate)) {
+      if (fs.existsSync(candidate) && isValidApkFile(candidate)) {
         const stats = fs.statSync(candidate);
         if (stats.size > 0 && stats.mtimeMs >= bestMtime) {
           bestPath = candidate;
