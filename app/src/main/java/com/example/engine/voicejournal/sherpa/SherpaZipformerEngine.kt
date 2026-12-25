@@ -241,27 +241,64 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         }
 
         recognizerInstance = recognizer
-        createStreamMethod = try {
-            recCls.getMethod("createStream")
-        } catch (_: NoSuchMethodException) {
-            recCls.getMethod("createStream", String::class.java)
-        }
-        isReadyMethod = recCls.methods.firstOrNull {
-            it.name == "isReady" && it.parameterTypes.size == 1
-        }
-        decodeMethod = recCls.methods.firstOrNull {
-            it.name == "decode" && it.parameterTypes.size == 1
-        }
-        getResultMethod = recCls.methods.firstOrNull {
-            it.name == "getResult" && it.parameterTypes.size == 1
-        }
-        releaseMethod = recCls.methods.firstOrNull {
-            it.name == "release" && it.parameterTypes.isEmpty()
-        }
+        val streamCls = Class.forName(ONLINE_STREAM_CLASS)
+        createStreamMethod =
+            findMethod(recCls, "createStream") { it.parameterTypes.isEmpty() }
+                ?: findMethod(recCls, "createStream") {
+                    it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
+                }
+                ?: throw IllegalStateException(
+                    "OnlineRecognizer.createStream() method missing. Found: ${describeMethods(recCls, "createStream")}"
+                )
+        isReadyMethod = findSingleStreamArgMethod(recCls, "isReady", streamCls)
+            ?: throw IllegalStateException(
+                "OnlineRecognizer.isReady(stream) method missing. Found: ${describeMethods(recCls, "isReady")}"
+            )
+        decodeMethod = findSingleStreamArgMethod(recCls, "decode", streamCls)
+            ?: throw IllegalStateException(
+                "OnlineRecognizer.decode(stream) method missing. Found: ${describeMethods(recCls, "decode")}"
+            )
+        getResultMethod = findSingleStreamArgMethod(recCls, "getResult", streamCls)
+            ?: throw IllegalStateException(
+                "OnlineRecognizer.getResult(stream) method missing. Found: ${describeMethods(recCls, "getResult")}"
+            )
+        releaseMethod = findMethod(recCls, "release") { it.parameterTypes.isEmpty() }
     }
 
     private fun instantiateConfig(cls: Class<*>): Any {
         return cls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+    }
+
+    private fun findSingleStreamArgMethod(
+        cls: Class<*>,
+        name: String,
+        streamCls: Class<*>
+    ): Method? {
+        return findMethod(cls, name) {
+            it.parameterTypes.size == 1 && it.parameterTypes[0].isAssignableFrom(streamCls)
+        } ?: findMethod(cls, name) {
+            it.parameterTypes.size == 1 && !it.parameterTypes[0].isPrimitive
+        }
+    }
+
+    private fun findMethod(
+        cls: Class<*>,
+        name: String,
+        predicate: (Method) -> Boolean
+    ): Method? {
+        val publicMatch = cls.methods.firstOrNull { it.name == name && predicate(it) }
+        if (publicMatch != null) return publicMatch
+        val declaredMatch = cls.declaredMethods.firstOrNull { it.name == name && predicate(it) }
+        return declaredMatch?.apply { isAccessible = true }
+    }
+
+    private fun describeMethods(cls: Class<*>, name: String): String {
+        val all = (cls.methods.asSequence() + cls.declaredMethods.asSequence())
+            .filter { it.name == name }
+            .distinctBy { it.name + "(" + it.parameterTypes.joinToString(",") { p -> p.name } + ")" }
+            .map { m -> "${m.name}(${m.parameterTypes.joinToString(", ") { it.simpleName }})" }
+            .toList()
+        return if (all.isEmpty()) "none" else all.joinToString("; ")
     }
 
     private fun hasClass(name: String): Boolean {
@@ -298,6 +335,12 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         }
     }
 
+    private sealed class AcceptWaveformBinding(val method: Method) {
+        class SamplesAndRate(method: Method) : AcceptWaveformBinding(method)
+        class RateAndSamples(method: Method) : AcceptWaveformBinding(method)
+        class SamplesOnly(method: Method) : AcceptWaveformBinding(method)
+    }
+
     private class ReflectiveOnlineStreamHandle(
         private val stream: Any,
         private val recognizer: Any,
@@ -306,57 +349,127 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         private val getResultMethod: Method?
     ) : SherpaStreamHandle {
 
-        private val acceptWaveformMethod: Method? = stream.javaClass.methods.firstOrNull {
-            it.name == "acceptWaveform" && it.parameterTypes.size == 2
-        }
-        private val inputFinishedMethod: Method? = stream.javaClass.methods.firstOrNull {
-            it.name == "inputFinished" && it.parameterTypes.isEmpty()
-        }
-        private val releaseMethod: Method? = stream.javaClass.methods.firstOrNull {
-            it.name == "release" && it.parameterTypes.isEmpty()
-        }
+        private val acceptWaveformBinding: AcceptWaveformBinding? =
+            resolveAcceptWaveformBinding(stream.javaClass)
+
+        private val inputFinishedMethod: Method? =
+            findStreamMethod(stream.javaClass, "inputFinished") { it.parameterTypes.isEmpty() }
+
+        private val releaseMethod: Method? =
+            findStreamMethod(stream.javaClass, "release") { it.parameterTypes.isEmpty() }
 
         override fun acceptWaveform(samples: FloatArray, sampleRate: Int) {
-            acceptWaveformMethod?.invoke(stream, samples, sampleRate)
-                ?: throw IllegalStateException("OnlineStream.acceptWaveform() method missing.")
+            val binding = acceptWaveformBinding
+                ?: throw IllegalStateException(
+                    "OnlineStream.acceptWaveform() method missing. Found: ${describeStreamMethods(stream.javaClass, "acceptWaveform")}"
+                )
+            // IMPORTANT: acceptWaveform returns void, so Method.invoke() returns null on success.
+            // Never chain Elvis `?: throw` on the return value of Method.invoke().
+            when (binding) {
+                is AcceptWaveformBinding.SamplesAndRate ->
+                    binding.method.invoke(stream, samples, sampleRate)
+                is AcceptWaveformBinding.RateAndSamples ->
+                    binding.method.invoke(stream, sampleRate, samples)
+                is AcceptWaveformBinding.SamplesOnly ->
+                    binding.method.invoke(stream, samples)
+            }
         }
 
         override fun inputFinished() {
-            inputFinishedMethod?.invoke(stream)
-                ?: throw IllegalStateException("OnlineStream.inputFinished() method missing.")
+            val method = inputFinishedMethod
+                ?: throw IllegalStateException(
+                    "OnlineStream.inputFinished() method missing. Found: ${describeStreamMethods(stream.javaClass, "inputFinished")}"
+                )
+            // IMPORTANT: inputFinished returns void, so Method.invoke() returns null on success.
+            method.invoke(stream)
         }
 
         override fun decodeReadyFrames() {
             val ready = isReadyMethod
-            val decode = decodeMethod ?: return
-            if (ready != null) {
-                while (ready.invoke(recognizer, stream) == true) {
-                    decode.invoke(recognizer, stream)
-                }
-            } else {
+                ?: throw IllegalStateException("OnlineRecognizer.isReady(stream) method missing.")
+            val decode = decodeMethod
+                ?: throw IllegalStateException("OnlineRecognizer.decode(stream) method missing.")
+            while (ready.invoke(recognizer, stream) == true) {
                 decode.invoke(recognizer, stream)
             }
         }
 
         override fun currentText(): String {
-            val resultObj = getResultMethod?.invoke(recognizer, stream) ?: return ""
-            val textGetter = resultObj.javaClass.methods.firstOrNull {
-                it.name == "getText" && it.parameterTypes.isEmpty()
+            val resultMethod = getResultMethod
+                ?: throw IllegalStateException("OnlineRecognizer.getResult(stream) method missing.")
+            val resultObj = resultMethod.invoke(recognizer, stream) ?: return ""
+            val textGetter = findStreamMethod(resultObj.javaClass, "getText") {
+                it.parameterTypes.isEmpty()
             }
             if (textGetter != null) {
                 return (textGetter.invoke(resultObj) as? String).orEmpty()
             }
             return try {
-                val field = resultObj.javaClass.getDeclaredField("text")
-                field.isAccessible = true
+                val field = resultObj.javaClass.getField("text")
                 (field.get(resultObj) as? String).orEmpty()
-            } catch (_: Exception) {
-                ""
+            } catch (_: NoSuchFieldException) {
+                try {
+                    val field = resultObj.javaClass.getDeclaredField("text")
+                    field.isAccessible = true
+                    (field.get(resultObj) as? String).orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
             }
         }
 
         override fun release() {
-            runCatching { releaseMethod?.invoke(stream) }
+            val method = releaseMethod ?: return
+            runCatching { method.invoke(stream) }
+        }
+
+        private companion object {
+            fun isIntType(cls: Class<*>): Boolean =
+                cls == Int::class.javaPrimitiveType || cls == Integer::class.java
+
+            fun resolveAcceptWaveformBinding(streamCls: Class<*>): AcceptWaveformBinding? {
+                val candidates = (streamCls.methods.asSequence() + streamCls.declaredMethods.asSequence())
+                    .filter { it.name == "acceptWaveform" }
+                    .distinct()
+                    .toList()
+
+                candidates.firstOrNull { m ->
+                    val p = m.parameterTypes
+                    p.size == 2 && p[0] == FloatArray::class.java && isIntType(p[1])
+                }?.let { return AcceptWaveformBinding.SamplesAndRate(it.apply { isAccessible = true }) }
+
+                candidates.firstOrNull { m ->
+                    val p = m.parameterTypes
+                    p.size == 2 && isIntType(p[0]) && p[1] == FloatArray::class.java
+                }?.let { return AcceptWaveformBinding.RateAndSamples(it.apply { isAccessible = true }) }
+
+                candidates.firstOrNull { m ->
+                    val p = m.parameterTypes
+                    p.size == 1 && p[0] == FloatArray::class.java
+                }?.let { return AcceptWaveformBinding.SamplesOnly(it.apply { isAccessible = true }) }
+
+                return null
+            }
+
+            fun findStreamMethod(
+                cls: Class<*>,
+                name: String,
+                predicate: (Method) -> Boolean
+            ): Method? {
+                val publicMatch = cls.methods.firstOrNull { it.name == name && predicate(it) }
+                if (publicMatch != null) return publicMatch
+                val declaredMatch = cls.declaredMethods.firstOrNull { it.name == name && predicate(it) }
+                return declaredMatch?.apply { isAccessible = true }
+            }
+
+            fun describeStreamMethods(cls: Class<*>, name: String): String {
+                val all = (cls.methods.asSequence() + cls.declaredMethods.asSequence())
+                    .filter { it.name == name }
+                    .distinctBy { it.name + "(" + it.parameterTypes.joinToString(",") { p -> p.name } + ")" }
+                    .map { m -> "${m.name}(${m.parameterTypes.joinToString(", ") { it.simpleName }})" }
+                    .toList()
+                return if (all.isEmpty()) "none" else all.joinToString("; ")
+            }
         }
     }
 
