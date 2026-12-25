@@ -34,12 +34,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.DictationMode
 import com.example.data.model.DictationState
 import com.example.data.model.FloatingLayoutSettings
+import com.example.engine.voicejournal.VoiceJournalState
 import com.example.markdown.MarkdownFormatBar
 import com.example.markdown.MarkdownSettings
 import com.example.ui.theme.AmoledBorder
@@ -99,6 +102,9 @@ fun EditorSideRailLayout(
     micButtonColor: String = "DEFAULT",
     dictationAnimationStyle: String = "PULSE_RING",
     hapticsLevel: String = "MEDIUM",
+    voiceJournalState: VoiceJournalState = VoiceJournalState.Idle,
+    voiceJournalAudioLevelRms: Float = 0f,
+    onVoiceJournalClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -441,8 +447,14 @@ fun EditorSideRailLayout(
         }
 
         // 1. SIDE RAIL COLUMN (Slim vertical column of 4 buttons at screen edge, bottom-aligned with bottom row)
-        // Ordered according to settings.railButtonOrder (top to bottom)
-        Box(
+        // Optional compact Batch/AI Voice Journal button sits cleanly above the existing rail
+        val isVjRecording = voiceJournalState is VoiceJournalState.Recording
+        val isVjPaused = voiceJournalState is VoiceJournalState.Paused
+        val isVjProcessing = voiceJournalState is VoiceJournalState.Trimming ||
+            voiceJournalState is VoiceJournalState.Transcribing
+        val vjAccent = Color(0xFF7C4DFF)
+
+        Column(
             modifier = Modifier
                 .align(if (isRailOnLeft) Alignment.BottomStart else Alignment.BottomEnd)
                 .padding(
@@ -450,8 +462,97 @@ fun EditorSideRailLayout(
                     end = if (!isRailOnLeft) screenMargin else 0.dp,
                     bottom = settings.railBottomOffsetDp.coerceIn(0, 200).dp
                 )
-                .width(railWidth)
+                .width(railWidth),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (onVoiceJournalClick != null) {
+                val vjInfinite = rememberInfiniteTransition(label = "vj_rail_pulse")
+                val vjPulseScale by vjInfinite.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(900, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "vj_rail_pulse_scale"
+                )
+                val vjBgColor by animateColorAsState(
+                    targetValue = when {
+                        isVjRecording -> vjAccent
+                        isVjPaused -> MicPausedAmber
+                        isVjProcessing -> vjAccent.copy(alpha = 0.85f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+                    },
+                    label = "vj_rail_bg"
+                )
+                val vjBorderColor = when {
+                    isVjRecording -> vjAccent
+                    isVjPaused -> MicPausedAmber
+                    else -> vjAccent.copy(alpha = 0.75f)
+                }
+                val vjSize = (40 * railScale).dp
+
+                Box(
+                    modifier = Modifier.size(railWidth),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isVjRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(vjSize + (6 * railScale).dp)
+                                .scale(vjPulseScale)
+                                .clip(CircleShape)
+                                .background(vjAccent.copy(alpha = 0.25f))
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = vjBgColor,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.5.dp, vjBorderColor),
+                        modifier = Modifier
+                            .size(vjSize)
+                            .clip(CircleShape)
+                            .testTag("voice_journal_fab")
+                    ) {
+                        FilledIconButton(
+                            onClick = {
+                                triggerHaptic()
+                                onVoiceJournalClick()
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = if (isVjRecording || isVjPaused || isVjProcessing) {
+                                    Color.White
+                                } else {
+                                    vjAccent
+                                }
+                            )
+                        ) {
+                            if (isVjProcessing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size((18 * railScale).dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        isVjPaused -> Icons.Default.Pause
+                                        isVjRecording -> Icons.Default.Mic
+                                        else -> Icons.Default.AutoAwesome
+                                    },
+                                    contentDescription = "Batch Voice Journal",
+                                    modifier = Modifier.size((18 * railScale).dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape((22 * railScale).dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f),
@@ -530,9 +631,8 @@ fun EditorSideRailLayout(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // While recording: show live waveform in a pill directly above the format bar
-                // (or if format bar is hidden, in its slot above the bottom row)
-                if (isRecording && settings.showWaveform) {
+                // While recording (either Live Dictation OR Batch Voice Journal): show live waveform pill
+                if ((isRecording || isVjRecording) && settings.showWaveform) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.90f),
@@ -544,8 +644,8 @@ fun EditorSideRailLayout(
                             .testTag("floating_live_waveform_pill")
                     ) {
                         HorizontalRecordingWaveform(
-                            audioLevelRms = audioLevelRms,
-                            accentColor = micColor,
+                            audioLevelRms = if (isVjRecording) voiceJournalAudioLevelRms else audioLevelRms,
+                            accentColor = if (isVjRecording) vjAccent else micColor,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 12.dp)

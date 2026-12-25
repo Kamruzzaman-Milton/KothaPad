@@ -127,6 +127,13 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      // Stores uncompressed, page-aligned native .so libraries (Android 12–16 / 16 KB page compatible).
+      // When bundling sherpa-onnx binaries, place arm64-v8a .so files under app/src/main/jniLibs/arm64-v8a/.
+      useLegacyPackaging = false
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

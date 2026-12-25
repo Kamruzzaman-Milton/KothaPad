@@ -278,6 +278,27 @@ class PreferencesManager(private val context: Context) {
         val KEY_DEFAULT_REMINDER_MESSAGE = stringPreferencesKey("default_reminder_message")
         val KEY_PERSISTENT_NOTIFICATION_ENABLED = booleanPreferencesKey("persistent_notification_enabled")
 
+        // Batch Voice Journal Settings Keys (NON-SECRET ONLY — Gemini API key lives in SecureKeyStore)
+        val KEY_VJ_SELECTED_ENGINE = stringPreferencesKey("vj_selected_engine")
+        val KEY_VJ_SILENCE_TRIM_ENABLED = booleanPreferencesKey("vj_silence_trim_enabled")
+        val KEY_VJ_MIN_SILENCE_MS = intPreferencesKey("vj_min_silence_ms")
+        val KEY_VJ_KEEP_PADDING_MS = intPreferencesKey("vj_keep_padding_ms")
+        val KEY_VJ_RMS_THRESHOLD = floatPreferencesKey("vj_rms_threshold")
+        val KEY_VJ_GEMINI_MODEL = stringPreferencesKey("vj_gemini_model")
+        val KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS = booleanPreferencesKey("vj_delete_audio_after_success")
+        val KEY_VJ_AUTO_RETRY_OFFLINE = booleanPreferencesKey("vj_auto_retry_offline")
+
+        const val DEFAULT_VJ_GEMINI_MODEL = "gemini-2.5-flash"
+        const val VJ_MIN_SILENCE_MS_DEFAULT = 1200
+        const val VJ_MIN_SILENCE_MS_MIN = 500
+        const val VJ_MIN_SILENCE_MS_MAX = 4000
+        const val VJ_KEEP_PADDING_MS_DEFAULT = 300
+        const val VJ_KEEP_PADDING_MS_MIN = 100
+        const val VJ_KEEP_PADDING_MS_MAX = 800
+        const val VJ_RMS_THRESHOLD_DEFAULT = 0.025f
+        const val VJ_RMS_THRESHOLD_MIN = 0.005f
+        const val VJ_RMS_THRESHOLD_MAX = 0.15f
+
         val KNOWN_PREF_TYPES: Map<String, PrefType> = mapOf(
             KEY_DICTATION_MODE.name to PrefType.STRING,
             KEY_TIMED_MINUTES.name to PrefType.INT,
@@ -412,7 +433,15 @@ class PreferencesManager(private val context: Context) {
             KEY_SCHEDULED_REMINDERS_JSON.name to PrefType.STRING,
             KEY_FLOATING_NOTIFICATION_CONFIG_JSON.name to PrefType.STRING,
             KEY_DEFAULT_REMINDER_MESSAGE.name to PrefType.STRING,
-            KEY_PERSISTENT_NOTIFICATION_ENABLED.name to PrefType.BOOLEAN
+            KEY_PERSISTENT_NOTIFICATION_ENABLED.name to PrefType.BOOLEAN,
+            KEY_VJ_SELECTED_ENGINE.name to PrefType.STRING,
+            KEY_VJ_SILENCE_TRIM_ENABLED.name to PrefType.BOOLEAN,
+            KEY_VJ_MIN_SILENCE_MS.name to PrefType.INT,
+            KEY_VJ_KEEP_PADDING_MS.name to PrefType.INT,
+            KEY_VJ_RMS_THRESHOLD.name to PrefType.FLOAT,
+            KEY_VJ_GEMINI_MODEL.name to PrefType.STRING,
+            KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS.name to PrefType.BOOLEAN,
+            KEY_VJ_AUTO_RETRY_OFFLINE.name to PrefType.BOOLEAN
         )
 
         val KNOWN_SYNC_PREF_TYPES: Map<String, PrefType> = mapOf(
@@ -664,6 +693,60 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setPersistentNotificationEnabled(enabled: Boolean) = context.dataStore.edit {
         it[KEY_PERSISTENT_NOTIFICATION_ENABLED] = enabled
+    }
+
+    // Batch Voice Journal Flows (Non-Secret Preferences Only)
+    val vjSelectedEngine: Flow<String> = context.dataStore.data.map {
+        it[KEY_VJ_SELECTED_ENGINE] ?: com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN.name
+    }
+    val vjSilenceTrimEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_SILENCE_TRIM_ENABLED] ?: true
+    }
+    val vjMinSilenceMs: Flow<Int> = context.dataStore.data.map {
+        (it[KEY_VJ_MIN_SILENCE_MS] ?: VJ_MIN_SILENCE_MS_DEFAULT)
+            .coerceIn(VJ_MIN_SILENCE_MS_MIN, VJ_MIN_SILENCE_MS_MAX)
+    }
+    val vjKeepPaddingMs: Flow<Int> = context.dataStore.data.map {
+        (it[KEY_VJ_KEEP_PADDING_MS] ?: VJ_KEEP_PADDING_MS_DEFAULT)
+            .coerceIn(VJ_KEEP_PADDING_MS_MIN, VJ_KEEP_PADDING_MS_MAX)
+    }
+    val vjRmsThreshold: Flow<Float> = context.dataStore.data.map {
+        (it[KEY_VJ_RMS_THRESHOLD] ?: VJ_RMS_THRESHOLD_DEFAULT)
+            .coerceIn(VJ_RMS_THRESHOLD_MIN, VJ_RMS_THRESHOLD_MAX)
+    }
+    val vjGeminiModel: Flow<String> = context.dataStore.data.map {
+        it[KEY_VJ_GEMINI_MODEL]?.takeIf { m -> m.isNotBlank() } ?: DEFAULT_VJ_GEMINI_MODEL
+    }
+    val vjDeleteAudioAfterSuccess: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS] ?: true
+    }
+    val vjAutoRetryOffline: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_AUTO_RETRY_OFFLINE] ?: true
+    }
+
+    suspend fun setVjSelectedEngine(engineName: String) = context.dataStore.edit {
+        it[KEY_VJ_SELECTED_ENGINE] = com.example.engine.voicejournal.VoiceJournalEngineType.fromName(engineName).name
+    }
+    suspend fun setVjSilenceTrimEnabled(enabled: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_SILENCE_TRIM_ENABLED] = enabled
+    }
+    suspend fun setVjMinSilenceMs(ms: Int) = context.dataStore.edit {
+        it[KEY_VJ_MIN_SILENCE_MS] = ms.coerceIn(VJ_MIN_SILENCE_MS_MIN, VJ_MIN_SILENCE_MS_MAX)
+    }
+    suspend fun setVjKeepPaddingMs(ms: Int) = context.dataStore.edit {
+        it[KEY_VJ_KEEP_PADDING_MS] = ms.coerceIn(VJ_KEEP_PADDING_MS_MIN, VJ_KEEP_PADDING_MS_MAX)
+    }
+    suspend fun setVjRmsThreshold(threshold: Float) = context.dataStore.edit {
+        it[KEY_VJ_RMS_THRESHOLD] = threshold.coerceIn(VJ_RMS_THRESHOLD_MIN, VJ_RMS_THRESHOLD_MAX)
+    }
+    suspend fun setVjGeminiModel(modelId: String) = context.dataStore.edit {
+        it[KEY_VJ_GEMINI_MODEL] = modelId.trim().ifEmpty { DEFAULT_VJ_GEMINI_MODEL }
+    }
+    suspend fun setVjDeleteAudioAfterSuccess(delete: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS] = delete
+    }
+    suspend fun setVjAutoRetryOffline(autoRetry: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_AUTO_RETRY_OFFLINE] = autoRetry
     }
 
     suspend fun setNoteSortOption(option: String) {

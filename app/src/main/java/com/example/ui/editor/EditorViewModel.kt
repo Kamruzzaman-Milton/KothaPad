@@ -129,6 +129,50 @@ class EditorViewModel(
     val audioSourceType: StateFlow<AudioSourceType> = speechSupervisor.audioSourceDetector.currentSource
     val isOnDevice: StateFlow<Boolean> = speechSupervisor.isOnDevice
 
+    // Standalone Batch Voice-Journaling subsystem
+    private val vjApp: KothaPadApp
+        get() = getApplication<Application>() as KothaPadApp
+
+    val voiceJournalState: StateFlow<com.example.engine.voicejournal.VoiceJournalState>
+        get() = vjApp.voiceJournalCoordinator.state
+    val voiceJournalAudioLevelRms: StateFlow<Float>
+        get() = vjApp.voiceJournalCoordinator.audioLevelRms
+    val voiceJournalSelectedEngine: StateFlow<com.example.engine.voicejournal.VoiceJournalEngineType>
+        get() = vjApp.voiceJournalEngineRegistry.selectedEngineType
+    val voiceJournalReadinessMap: StateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, com.example.engine.voicejournal.EngineReadinessStatus>>
+        get() = vjApp.voiceJournalEngineRegistry.readinessMap
+    val pendingVoiceJournalJobs: StateFlow<List<com.example.engine.voicejournal.queue.PendingTranscriptionJob>>
+        get() = vjApp.pendingTranscriptionQueue.jobsFlow
+
+    val showVoiceModelPicker = MutableStateFlow(false)
+
+    private val _hasGeminiApiKey = MutableStateFlow(false)
+    val hasGeminiApiKey: StateFlow<Boolean> = _hasGeminiApiKey.asStateFlow()
+
+    private val _sherpaModelInfo = MutableStateFlow<com.example.engine.voicejournal.InstalledModelInfo?>(null)
+    val sherpaModelInfo: StateFlow<com.example.engine.voicejournal.InstalledModelInfo?> = _sherpaModelInfo.asStateFlow()
+
+    private val _qwenModelInfo = MutableStateFlow<com.example.engine.voicejournal.InstalledModelInfo?>(null)
+    val qwenModelInfo: StateFlow<com.example.engine.voicejournal.InstalledModelInfo?> = _qwenModelInfo.asStateFlow()
+
+    private val _modelImportProgress = MutableStateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>>(emptyMap())
+    val modelImportProgress: StateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>> = _modelImportProgress.asStateFlow()
+
+    val vjSilenceTrimEnabledPref: StateFlow<Boolean> = preferencesManager.vjSilenceTrimEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val vjMinSilenceMsPref: StateFlow<Int> = preferencesManager.vjMinSilenceMs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1200)
+    val vjKeepPaddingMsPref: StateFlow<Int> = preferencesManager.vjKeepPaddingMs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 300)
+    val vjRmsThresholdPref: StateFlow<Float> = preferencesManager.vjRmsThreshold
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.025f)
+    val vjGeminiModelPref: StateFlow<String> = preferencesManager.vjGeminiModel
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "gemini-2.5-flash")
+    val vjDeleteAudioAfterSuccessPref: StateFlow<Boolean> = preferencesManager.vjDeleteAudioAfterSuccess
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val vjAutoRetryOfflinePref: StateFlow<Boolean> = preferencesManager.vjAutoRetryOffline
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     // Preferences Flows
     val defaultLanguage: StateFlow<String> = preferencesManager.defaultLanguage
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "bn-BD")
@@ -430,6 +474,44 @@ class EditorViewModel(
             speechSupervisor.finalCommittedText.collect { rawText ->
                 processAndCommitDictatedText(rawText)
             }
+        }
+
+        // Collect batch voice journal transcripts (bypasses SpokenCommandsPipelineStep)
+        viewModelScope.launch {
+            vjApp.voiceJournalCoordinator.transcriptEvents.collect { event ->
+                insertBatchVoiceJournalText(event)
+            }
+        }
+
+        // Refresh active editor text if WorkManager appended a queued voice journal note
+        viewModelScope.launch {
+            vjApp.voiceJournalCoordinator.backgroundNoteUpdated.collect { updatedNote ->
+                if (_currentNote.value?.id == updatedNote.id) {
+                    _currentNote.value = updatedNote
+                    _textFieldValue.value = TextFieldValue(
+                        text = updatedNote.content,
+                        selection = TextRange(updatedNote.content.length)
+                    )
+                }
+            }
+        }
+
+        // Surface concise coordinator status toasts
+        viewModelScope.launch {
+            vjApp.voiceJournalCoordinator.statusToastEvents.collect { msg ->
+                android.widget.Toast.makeText(getApplication(), msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // Initialize non-blocking voice journal credential/model snapshots
+        viewModelScope.launch(Dispatchers.IO) {
+            _hasGeminiApiKey.value = vjApp.secureKeyStore.hasGeminiApiKey()
+            _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
+                com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
+            )
+            _qwenModelInfo.value = vjApp.modelAssetManager.inspectModel(
+                com.example.engine.voicejournal.VoiceJournalEngineType.QWEN3_ASR_BN
+            )
         }
 
         // Load persisted keyboard layout from DataStore
@@ -1272,6 +1354,14 @@ class EditorViewModel(
     }
 
     fun startDictation() {
+        if (vjApp.voiceJournalCoordinator.isRecordingOrPaused) {
+            android.widget.Toast.makeText(
+                getApplication(),
+                "Stop voice journal recording first",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         _isReadingMode.value = false
         val lang = _currentNote.value?.languageCode ?: defaultLanguage.value
         val mode = DictationMode.valueOf(dictationModePref.value)
@@ -2234,6 +2324,382 @@ class EditorViewModel(
         val remindersJson = preferencesManager.scheduledRemindersJson.first()
         val reminders = com.example.data.model.ScheduledReminder.listFromJson(remindersJson)
         com.example.notification.ReminderScheduler.rescheduleAll(getApplication(), reminders)
+    }
+
+    // =========================================================================
+    // Standalone Batch Voice-Journaling Actions
+    // =========================================================================
+
+    fun toggleVoiceJournalRecording() {
+        when (voiceJournalState.value) {
+            is com.example.engine.voicejournal.VoiceJournalState.Idle,
+            is com.example.engine.voicejournal.VoiceJournalState.Error,
+            is com.example.engine.voicejournal.VoiceJournalState.QueuedOffline -> {
+                if (dictationState.value !is DictationState.Idle) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "Stop live dictation first",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    getApplication(),
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    showFinishSetupDialog.value = true
+                    return
+                }
+                _isReadingMode.value = false
+                val targetId = _currentNote.value?.id ?: -1L
+                val cursorOffset = _textFieldValue.value.selection.min.coerceAtLeast(0)
+                vjApp.voiceJournalCoordinator.startRecording(
+                    targetNoteId = targetId,
+                    cursorOffset = cursorOffset,
+                    isLiveDictationActive = dictationState.value !is DictationState.Idle
+                )
+            }
+            is com.example.engine.voicejournal.VoiceJournalState.Recording,
+            is com.example.engine.voicejournal.VoiceJournalState.Paused -> {
+                vjApp.voiceJournalCoordinator.stopAndTranscribe()
+            }
+            is com.example.engine.voicejournal.VoiceJournalState.Trimming,
+            is com.example.engine.voicejournal.VoiceJournalState.Transcribing -> {
+                // Already processing; user uses explicit Cancel in status banner
+            }
+        }
+    }
+
+    fun pauseVoiceJournalRecording() {
+        vjApp.voiceJournalCoordinator.pauseRecording()
+    }
+
+    fun resumeVoiceJournalRecording() {
+        vjApp.voiceJournalCoordinator.resumeRecording()
+    }
+
+    fun finishVoiceJournalAndTranscribe() {
+        vjApp.voiceJournalCoordinator.stopAndTranscribe()
+    }
+
+    fun cancelVoiceJournal() {
+        vjApp.voiceJournalCoordinator.cancelActive()
+    }
+
+    fun dismissVoiceJournalBanner() {
+        vjApp.voiceJournalCoordinator.dismissNonActiveState()
+    }
+
+    fun retryVoiceJournalCachedAudio(cachedAudioPath: String) {
+        val targetId = _currentNote.value?.id ?: -1L
+        val cursorOffset = _textFieldValue.value.selection.min.coerceAtLeast(0)
+        vjApp.voiceJournalCoordinator.retryCachedAudio(cachedAudioPath, targetId, cursorOffset)
+    }
+
+    fun selectVoiceJournalEngine(engineType: com.example.engine.voicejournal.VoiceJournalEngineType) {
+        vjApp.voiceJournalEngineRegistry.selectEngine(engineType, persist = true)
+    }
+
+    fun cycleReadyVoiceJournalEngine() {
+        val readiness = voiceJournalReadinessMap.value
+        val readyTypes = com.example.engine.voicejournal.VoiceJournalEngineType.entries.filter { type ->
+            val st = readiness[type]
+            st is com.example.engine.voicejournal.EngineReadinessStatus.Ready ||
+                st is com.example.engine.voicejournal.EngineReadinessStatus.LowMemoryWarning
+        }
+        if (readyTypes.isEmpty()) {
+            android.widget.Toast.makeText(
+                getApplication(),
+                "No ready Voice Journal engine. Open picker to configure.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            showVoiceModelPicker.value = true
+            return
+        }
+        val current = voiceJournalSelectedEngine.value
+        val idx = readyTypes.indexOf(current)
+        val next = readyTypes[(idx + 1) % readyTypes.size]
+        selectVoiceJournalEngine(next)
+        android.widget.Toast.makeText(
+            getApplication(),
+            "Switched to ${next.displayName}",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private suspend fun insertBatchVoiceJournalText(
+        event: com.example.engine.voicejournal.VoiceJournalTranscriptEvent
+    ) {
+        val rawFormatted = event.formattedText.trim()
+        if (rawFormatted.isEmpty()) {
+            vjApp.voiceJournalCoordinator.confirmTranscriptSaved(event.sessionId, event.deleteAudioAfterSave)
+            return
+        }
+
+        val currentNoteSnapshot = _currentNote.value
+        val isSameNoteOpen = currentNoteSnapshot != null &&
+            (event.targetNoteId <= 0L || currentNoteSnapshot.id == event.targetNoteId)
+
+        if (isSameNoteOpen && currentNoteSnapshot != null) {
+            withContext(Dispatchers.Main) {
+                val curTfv = _textFieldValue.value
+                val text = curTfv.text
+                val insertPos = if (insertionModePref.value == "APPEND_END") {
+                    text.length
+                } else {
+                    event.savedCursorOffset.coerceIn(0, text.length)
+                }
+                val before = text.substring(0, insertPos)
+                val after = text.substring(insertPos)
+                val leadingSep = when {
+                    before.isEmpty() -> ""
+                    before.endsWith("\n") || before.endsWith(" ") -> ""
+                    else -> if (insertionModePref.value == "APPEND_END") "\n\n" else " "
+                }
+                val trailingSep = if (after.isNotEmpty() && !after.startsWith(" ") && !after.startsWith("\n")) " " else ""
+                val newText = before + leadingSep + rawFormatted + trailingSep + after
+                val newCursor = before.length + leadingSep.length + rawFormatted.length
+                updateTextFieldValue(TextFieldValue(newText, TextRange(newCursor)), isUserTyping = true)
+
+                val wordCount = newText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                val updated = currentNoteSnapshot.copy(
+                    content = newText,
+                    wordCount = wordCount,
+                    charCount = newText.length,
+                    statsStale = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+                viewModelScope.launch(Dispatchers.IO + NonCancellable) {
+                    noteRepository.update(updated)
+                    withContext(Dispatchers.Main) {
+                        if (_currentNote.value?.id == updated.id) {
+                            _currentNote.value = updated
+                        }
+                    }
+                    vjApp.voiceJournalCoordinator.confirmTranscriptSaved(
+                        event.sessionId,
+                        event.deleteAudioAfterSave
+                    )
+                }
+            }
+        } else {
+            // Note was switched while transcribing -> append safely to target note in DB
+            withContext(Dispatchers.IO + NonCancellable) {
+                val target = if (event.targetNoteId > 0L) {
+                    noteRepository.getNoteOnce(event.targetNoteId)
+                } else {
+                    null
+                } ?: noteRepository.getLatestActiveNote()
+                if (target != null) {
+                    val sep = when {
+                        target.content.isEmpty() || target.content.endsWith("\n") -> ""
+                        else -> "\n\n"
+                    }
+                    val newContent = target.content + sep + rawFormatted
+                    val wordCount = newContent.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                    val updated = target.copy(
+                        content = newContent,
+                        wordCount = wordCount,
+                        charCount = newContent.length,
+                        statsStale = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    noteRepository.update(updated)
+                    vjApp.voiceJournalCoordinator.notifyBackgroundNoteUpdated(updated)
+                }
+                vjApp.voiceJournalCoordinator.confirmTranscriptSaved(
+                    event.sessionId,
+                    event.deleteAudioAfterSave
+                )
+            }
+        }
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                vjApp.secureKeyStore.saveGeminiApiKey(apiKey)
+            }.onSuccess {
+                _hasGeminiApiKey.value = vjApp.secureKeyStore.hasGeminiApiKey()
+                vjApp.voiceJournalEngineRegistry.refreshReadiness(
+                    com.example.engine.voicejournal.VoiceJournalEngineType.GEMINI_API
+                )
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        err.message ?: "Failed to save API key securely.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        viewModelScope.launch(Dispatchers.IO) {
+            vjApp.secureKeyStore.clearGeminiApiKey()
+            _hasGeminiApiKey.value = false
+            vjApp.voiceJournalEngineRegistry.refreshReadiness(
+                com.example.engine.voicejournal.VoiceJournalEngineType.GEMINI_API
+            )
+        }
+    }
+
+    fun setVjGeminiModel(modelId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesManager.setVjGeminiModel(modelId.trim())
+        }
+    }
+
+    fun testGeminiConnection(overrideModelId: String, callback: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = vjApp.geminiTranscriptionEngine.testConnection(overrideModelId)
+            callback(result)
+        }
+    }
+
+    fun setVjSilenceTrimEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjSilenceTrimEnabled(enabled) }
+    }
+
+    fun setVjMinSilenceMs(ms: Int) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjMinSilenceMs(ms) }
+    }
+
+    fun setVjKeepPaddingMs(ms: Int) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjKeepPaddingMs(ms) }
+    }
+
+    fun setVjRmsThreshold(threshold: Float) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjRmsThreshold(threshold) }
+    }
+
+    fun setVjDeleteAudioAfterSuccess(delete: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjDeleteAudioAfterSuccess(delete) }
+    }
+
+    fun setVjAutoRetryOffline(autoRetry: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjAutoRetryOffline(autoRetry) }
+    }
+
+    fun refreshVoiceModels() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _hasGeminiApiKey.value = vjApp.secureKeyStore.hasGeminiApiKey()
+            _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
+                com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
+            )
+            _qwenModelInfo.value = vjApp.modelAssetManager.inspectModel(
+                com.example.engine.voicejournal.VoiceJournalEngineType.QWEN3_ASR_BN
+            )
+            vjApp.voiceJournalEngineRegistry.refreshReadiness()
+            vjApp.pendingTranscriptionQueue.ensureLoaded()
+        }
+    }
+
+    fun importVoiceModelZip(engineType: com.example.engine.voicejournal.VoiceJournalEngineType, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _modelImportProgress.value = _modelImportProgress.value + (engineType to (0f to "Preparing ZIP import…"))
+            val result = vjApp.modelAssetManager.importFromZipUri(
+                engineType = engineType,
+                zipUri = uri,
+                onProgress = { progress, message ->
+                    _modelImportProgress.value = _modelImportProgress.value + (engineType to (progress to message))
+                }
+            )
+            _modelImportProgress.value = _modelImportProgress.value - engineType
+            result.onSuccess {
+                refreshVoiceModels()
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "${engineType.displayName} model imported.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "Import failed: ${err.message}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun importVoiceModelTree(engineType: com.example.engine.voicejournal.VoiceJournalEngineType, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _modelImportProgress.value = _modelImportProgress.value + (engineType to (0f to "Scanning folder…"))
+            val result = vjApp.modelAssetManager.importFromTreeUri(
+                engineType = engineType,
+                treeUri = uri,
+                onProgress = { progress, message ->
+                    _modelImportProgress.value = _modelImportProgress.value + (engineType to (progress to message))
+                }
+            )
+            _modelImportProgress.value = _modelImportProgress.value - engineType
+            result.onSuccess {
+                refreshVoiceModels()
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "${engineType.displayName} model imported.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "Import failed: ${err.message}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun deleteVoiceModel(engineType: com.example.engine.voicejournal.VoiceJournalEngineType) {
+        viewModelScope.launch(Dispatchers.IO) {
+            vjApp.modelAssetManager.deleteModel(engineType)
+            refreshVoiceModels()
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "${engineType.displayName} model deleted.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun retryAllPendingVoiceJournalJobs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            vjApp.pendingTranscriptionQueue.retryAllNow(getApplication())
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Retry scheduled for queued voice journals.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun clearFailedVoiceJournalJobs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val removed = vjApp.pendingTranscriptionQueue.clearFailed()
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    if (removed == 1) "Removed 1 failed job." else "Removed $removed failed jobs.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     override fun onCleared() {

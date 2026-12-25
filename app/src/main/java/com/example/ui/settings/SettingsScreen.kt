@@ -387,6 +387,7 @@ fun SettingsScreen(
     onDefaultReminderMessageChange: (String) -> Unit = {},
     persistentNotificationEnabled: Boolean = false,
     onPersistentNotificationEnabledChange: (Boolean) -> Unit = {},
+    voiceJournalSectionContent: @Composable () -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2551,6 +2552,22 @@ fun SettingsScreen(
                         )
                     )
                 }
+            ),
+
+            // Voice Journal Engines (Offline & Cloud) Section
+            SettingHeadlineSection(
+                id = "voice_journal_engines",
+                title = "Voice Journal Engines (Offline & Cloud)",
+                subtitle = "Zipformer BN, Qwen3-ASR BN, Gemini API, silence trimming & offline queue",
+                icon = Icons.Outlined.Mic,
+                items = listOf(
+                    SettingItem.CustomContent(
+                        id = "voice_journal_engines_content",
+                        content = {
+                            voiceJournalSectionContent()
+                        }
+                    )
+                )
             ),
 
             // About Section

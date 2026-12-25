@@ -241,6 +241,13 @@ fun EditorScreen(
     val showTemplatesSheet by viewModel.showTemplatesSheet.collectAsState()
     val editingKey by viewModel.editingKey.collectAsState()
 
+    // Batch Voice Journal state
+    val voiceJournalState by viewModel.voiceJournalState.collectAsState()
+    val voiceJournalAudioLevelRms by viewModel.voiceJournalAudioLevelRms.collectAsState()
+    val voiceJournalSelectedEngine by viewModel.voiceJournalSelectedEngine.collectAsState()
+    val voiceJournalReadinessMap by viewModel.voiceJournalReadinessMap.collectAsState()
+    val showVoiceModelPicker by viewModel.showVoiceModelPicker.collectAsState()
+
     // IME Detection via WindowInsets
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
@@ -345,10 +352,13 @@ fun EditorScreen(
 
 
 
-    // Keep screen on when dictating or setting is enabled
-    DisposableEffect(keepScreenOn, dictationState) {
+    // Keep screen on when dictating or batch voice journaling is active
+    val isVoiceJournalBusy = voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Recording ||
+        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Trimming ||
+        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Transcribing
+    DisposableEffect(keepScreenOn, dictationState, isVoiceJournalBusy) {
         val activity = context as? Activity
-        val shouldKeepOn = keepScreenOn && (dictationState !is DictationState.Idle)
+        val shouldKeepOn = keepScreenOn && (dictationState !is DictationState.Idle || isVoiceJournalBusy)
         if (shouldKeepOn) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -387,7 +397,7 @@ fun EditorScreen(
     }
 
     val isAnyDialogOpen = showStyleSheet || showLanguagePicker || showRenameDialog ||
-            showTemplatesSheet || (editingKey != null)
+            showTemplatesSheet || showVoiceModelPicker || (editingKey != null)
     val isEditorActive = currentScreen == "EDITOR"
 
     Box(
@@ -501,7 +511,11 @@ fun EditorScreen(
                             hiddenItems = toolbarHiddenItems,
                             statusChipStyle = statusChipStyle,
                             hapticsLevel = hapticsLevel,
-                            sessionDurationSec = currentNote?.sessionDurationSec ?: 0L
+                            sessionDurationSec = currentNote?.sessionDurationSec ?: 0L,
+                            voiceJournalEngine = voiceJournalSelectedEngine,
+                            voiceJournalReadiness = voiceJournalReadinessMap[voiceJournalSelectedEngine],
+                            onVoiceEnginePillClick = { viewModel.showVoiceModelPicker.value = true },
+                            onVoiceEnginePillLongClick = { viewModel.cycleReadyVoiceJournalEngine() }
                         )
                     }
                 }
@@ -1135,6 +1149,9 @@ fun EditorScreen(
                             micButtonColor = micButtonColor,
                             dictationAnimationStyle = dictationAnimationStyle,
                             hapticsLevel = hapticsLevel,
+                            voiceJournalState = voiceJournalState,
+                            voiceJournalAudioLevelRms = voiceJournalAudioLevelRms,
+                            onVoiceJournalClick = { viewModel.toggleVoiceJournalRecording() },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
@@ -1200,7 +1217,10 @@ fun EditorScreen(
                                 micButtonPosition = micButtonPosition,
                                 micButtonOffsetY = micButtonOffsetY,
                                 dictationAnimationStyle = dictationAnimationStyle,
-                                hapticsLevel = hapticsLevel
+                                hapticsLevel = hapticsLevel,
+                                voiceJournalState = voiceJournalState,
+                                voiceJournalAudioLevelRms = voiceJournalAudioLevelRms,
+                                onVoiceJournalClick = { viewModel.toggleVoiceJournalRecording() }
                             )
                         }
                     }
@@ -1286,6 +1306,42 @@ fun EditorScreen(
                         }
                     }
                 }
+
+                // INLINE BATCH VOICE JOURNAL STATUS BANNER
+                val showVjBanner = voiceJournalState !is com.example.engine.voicejournal.VoiceJournalState.Idle &&
+                    (!isReadingMode ||
+                        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Error ||
+                        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.QueuedOffline)
+                AnimatedVisibility(
+                    visible = showVjBanner,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = if (floatingLayoutSettings.useSideRail) {
+                                animatedReservedControlsHeight.coerceAtLeast(64.dp) + 8.dp
+                            } else {
+                                (80 + micButtonOffsetY.coerceAtLeast(0)).dp
+                            }
+                        )
+                ) {
+                    VoiceJournalStatusBanner(
+                        state = voiceJournalState,
+                        onPauseClick = { viewModel.pauseVoiceJournalRecording() },
+                        onResumeClick = { viewModel.resumeVoiceJournalRecording() },
+                        onFinishClick = { viewModel.finishVoiceJournalAndTranscribe() },
+                        onCancelClick = { viewModel.cancelVoiceJournal() },
+                        onRetryCachedAudio = { path -> viewModel.retryVoiceJournalCachedAudio(path) },
+                        onOpenSettings = {
+                            viewModel.dismissVoiceJournalBanner()
+                            viewModel.navigateTo("SETTINGS")
+                        },
+                        onDismiss = { viewModel.dismissVoiceJournalBanner() }
+                    )
+                }
             }
         }
 
@@ -1344,6 +1400,16 @@ fun EditorScreen(
                 viewModel.reorderTemplates(reordered)
             },
             onDismiss = { viewModel.showTemplatesSheet.value = false }
+        )
+    }
+
+    if (showVoiceModelPicker) {
+        com.example.ui.dialogs.VoiceModelPickerSheet(
+            selectedEngine = voiceJournalSelectedEngine,
+            readinessMap = voiceJournalReadinessMap,
+            onSelectEngine = { engine -> viewModel.selectVoiceJournalEngine(engine) },
+            onOpenSettings = { viewModel.navigateTo("SETTINGS") },
+            onDismiss = { viewModel.showVoiceModelPicker.value = false }
         )
     }
 

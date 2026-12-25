@@ -18,6 +18,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,12 +38,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -75,6 +78,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import com.example.data.model.DictationMode
 import com.example.data.model.DictationState
+import com.example.engine.voicejournal.VoiceJournalState
 import com.example.ui.theme.MicErrorRed
 import com.example.ui.theme.MicPausedAmber
 import com.example.ui.theme.MicRestartingBlue
@@ -182,7 +186,10 @@ fun EditorFloatingCluster(
     micButtonPosition: String = "RIGHT",
     micButtonOffsetY: Int = 8,
     dictationAnimationStyle: String = "PULSE_RING",
-    hapticsLevel: String = "MEDIUM"
+    hapticsLevel: String = "MEDIUM",
+    voiceJournalState: VoiceJournalState = VoiceJournalState.Idle,
+    voiceJournalAudioLevelRms: Float = 0f,
+    onVoiceJournalClick: (() -> Unit)? = null
 ) {
     val view = LocalView.current
     var showModeMenu by remember { mutableStateOf(false) }
@@ -507,9 +514,77 @@ fun EditorFloatingCluster(
         }
     }
 
-    val position = micButtonPosition.uppercase()
+    val isVjRecording = voiceJournalState is VoiceJournalState.Recording
+    val isVjPaused = voiceJournalState is VoiceJournalState.Paused
+    val isVjProcessing = voiceJournalState is VoiceJournalState.Trimming ||
+        voiceJournalState is VoiceJournalState.Transcribing
+    val vjAccent = Color(0xFF7C4DFF)
 
-    // Single unified horizontal row: [undo] [redo] [ horizontal waveform / Reading Mode button ] [Record button]
+    val vjButtonContent = @Composable {
+        if (onVoiceJournalClick != null) {
+            val vjBgColor by animateColorAsState(
+                targetValue = when {
+                    isVjRecording -> vjAccent
+                    isVjPaused -> MicPausedAmber
+                    isVjProcessing -> vjAccent.copy(alpha = 0.85f)
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+                },
+                label = "vj_cluster_bg"
+            )
+            Surface(
+                shape = CircleShape,
+                color = vjBgColor,
+                shadowElevation = 6.dp,
+                border = BorderStroke(
+                    1.5.dp,
+                    if (isVjPaused) MicPausedAmber else vjAccent.copy(alpha = 0.8f)
+                ),
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .testTag("voice_journal_fab")
+            ) {
+                FilledIconButton(
+                    onClick = {
+                        triggerHaptic()
+                        onVoiceJournalClick()
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = if (isVjRecording || isVjPaused || isVjProcessing) {
+                            Color.White
+                        } else {
+                            vjAccent
+                        }
+                    )
+                ) {
+                    if (isVjProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = when {
+                                isVjPaused -> Icons.Default.Pause
+                                isVjRecording -> Icons.Default.Mic
+                                else -> Icons.Default.AutoAwesome
+                            },
+                            contentDescription = "Batch Voice Journal",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val position = micButtonPosition.uppercase()
+    val showWaveform = isRecording || isVjRecording
+
+    // Single unified horizontal row: [undo] [redo] [ horizontal waveform / Reading Mode button ] [VJ] [Record button]
     // All buttons and waveform vertically centered on the exact same horizontal axis
     Row(
         modifier = modifier
@@ -524,14 +599,20 @@ fun EditorFloatingCluster(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (position == "LEFT") {
-            micFabContent()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                micFabContent()
+                vjButtonContent()
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isRecording) {
+                if (showWaveform) {
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -541,8 +622,8 @@ fun EditorFloatingCluster(
                             .height(44.dp)
                     ) {
                         HorizontalRecordingWaveform(
-                            audioLevelRms = audioLevelRms,
-                            accentColor = micColor,
+                            audioLevelRms = if (isVjRecording) voiceJournalAudioLevelRms else audioLevelRms,
+                            accentColor = if (isVjRecording) vjAccent else micColor,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 12.dp)
@@ -554,7 +635,7 @@ fun EditorFloatingCluster(
             }
             editClusterContent()
         } else {
-            // Default & Center: Left controls, Waveform or Reading Mode centered in gap, Mic on right
+            // Default & Center: Left controls, Waveform or Reading Mode centered in gap, VJ + Mic on right
             editClusterContent()
             Box(
                 modifier = Modifier
@@ -562,7 +643,7 @@ fun EditorFloatingCluster(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isRecording) {
+                if (showWaveform) {
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -572,8 +653,8 @@ fun EditorFloatingCluster(
                             .height(44.dp)
                     ) {
                         HorizontalRecordingWaveform(
-                            audioLevelRms = audioLevelRms,
-                            accentColor = micColor,
+                            audioLevelRms = if (isVjRecording) voiceJournalAudioLevelRms else audioLevelRms,
+                            accentColor = if (isVjRecording) vjAccent else micColor,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(horizontal = 12.dp)
@@ -583,7 +664,13 @@ fun EditorFloatingCluster(
                     readingModeButtonContent()
                 }
             }
-            micFabContent()
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                vjButtonContent()
+                micFabContent()
+            }
         }
     }
 }

@@ -7,9 +7,21 @@ import com.example.data.repository.NoteRepository
 import com.example.data.repository.SpokenCommandRepository
 import com.example.data.repository.StampRepository
 import com.example.engine.dictation.SpeechSupervisor
+import com.example.engine.voicejournal.ModelAssetManager
+import com.example.engine.voicejournal.SecureKeyStore
+import com.example.engine.voicejournal.VoiceJournalCoordinator
+import com.example.engine.voicejournal.VoiceJournalEngineRegistry
+import com.example.engine.voicejournal.VoiceJournalEngineType
+import com.example.engine.voicejournal.audio.VoiceJournalFileManager
+import com.example.engine.voicejournal.audio.VoiceJournalRecorder
+import com.example.engine.voicejournal.gemini.GeminiTranscriptionEngine
+import com.example.engine.voicejournal.queue.PendingTranscriptionQueue
+import com.example.engine.voicejournal.qwen.Qwen3AsrBanglaEngine
+import com.example.engine.voicejournal.sherpa.SherpaZipformerEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class KothaPadApp : Application() {
 
@@ -26,9 +38,76 @@ class KothaPadApp : Application() {
         SpeechSupervisor(this, preferencesManager, applicationScope)
     }
 
+    // Batch voice-journaling subsystem singletons (reuses speechSupervisor.audioSourceDetector)
+    val secureKeyStore by lazy { SecureKeyStore(this) }
+    val modelAssetManager by lazy { ModelAssetManager(this) }
+    val voiceJournalFileManager by lazy { VoiceJournalFileManager(this) }
+    val geminiTranscriptionEngine by lazy {
+        GeminiTranscriptionEngine(
+            secureKeyStore = secureKeyStore,
+            preferencesManager = preferencesManager,
+            fileManager = voiceJournalFileManager
+        )
+    }
+    val pendingTranscriptionQueue by lazy {
+        PendingTranscriptionQueue(
+            context = this,
+            fileManager = voiceJournalFileManager
+        )
+    }
+    val voiceJournalEngineRegistry by lazy {
+        VoiceJournalEngineRegistry(
+            context = this,
+            preferencesManager = preferencesManager,
+            secureKeyStore = secureKeyStore,
+            scope = applicationScope,
+            engineFactories = mapOf(
+                VoiceJournalEngineType.SHERPA_ZIPFORMER_BN to {
+                    SherpaZipformerEngine(modelAssetManager)
+                },
+                VoiceJournalEngineType.QWEN3_ASR_BN to {
+                    Qwen3AsrBanglaEngine(this, modelAssetManager)
+                },
+                VoiceJournalEngineType.GEMINI_API to {
+                    geminiTranscriptionEngine
+                }
+            )
+        )
+    }
+    val voiceJournalRecorder by lazy {
+        VoiceJournalRecorder(
+            context = this,
+            audioSourceDetector = speechSupervisor.audioSourceDetector,
+            fileManager = voiceJournalFileManager,
+            scope = applicationScope
+        )
+    }
+    val voiceJournalCoordinator by lazy {
+        VoiceJournalCoordinator(
+            context = this,
+            recorder = voiceJournalRecorder,
+            engineRegistry = voiceJournalEngineRegistry,
+            fileManager = voiceJournalFileManager,
+            preferencesManager = preferencesManager,
+            pendingQueue = pendingTranscriptionQueue,
+            scope = applicationScope
+        )
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        voiceJournalCoordinator.release()
+        voiceJournalEngineRegistry.onTrimMemory(level)
+    }
+
     override fun onCreate() {
         super.onCreate()
         speechSupervisor.restoreCrashSafetyMute()
+        applicationScope.launch(Dispatchers.IO) {
+            voiceJournalFileManager.cleanupStaleCacheFiles(
+                maxAgeHours = VoiceJournalFileManager.DEFAULT_MAX_AGE_HOURS
+            )
+        }
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: android.app.Activity) {

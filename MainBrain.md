@@ -10,11 +10,11 @@
   - Jetpack Compose BOM 2024+, Room Database 2.6+ with KSP compiler, Jetpack DataStore (Preferences), Jetpack WorkManager 2.10+
 - **Architecture Pattern**:
   - Single-Activity Architecture (`MainActivity.kt`) hosting an in-memory persistent `EditorScreen` underneath animated overlay sub-screens (`DAILY_JOURNAL_MANAGER`, `SETTINGS`, `MARKDOWN_SETTINGS`, `AUTO_BACKUP_RESTORE`).
-  - MVVM via `EditorViewModel.kt` instantiated through `ViewModelProvider.Factory` accessing singletons initialized in `KothaPadApp.kt` (`AppDatabase`, `NoteRepository`, `StampRepository`, `SpokenCommandRepository`, `PreferencesManager`, `SpeechSupervisor`).
+  - MVVM via `EditorViewModel.kt` instantiated through `ViewModelProvider.Factory` accessing singletons initialized in `KothaPadApp.kt` (`AppDatabase`, `NoteRepository`, `StampRepository`, `SpokenCommandRepository`, `PreferencesManager`, `SpeechSupervisor`, `SecureKeyStore`, `ModelAssetManager`, `VoiceJournalFileManager`, `GeminiTranscriptionEngine`, `PendingTranscriptionQueue`, `VoiceJournalEngineRegistry`, `VoiceJournalRecorder`, `VoiceJournalCoordinator`).
   - Unidirectional Data Flow (UDF): ViewModels expose immutable `StateFlow` and `SharedFlow` streams; Composable screens emit event callbacks upward.
 - **Offline-First & Zero-Telemetry Contract**:
-  - 100% offline-functional: Zero analytics, zero crash-reporting servers, zero network calls, zero external accounts.
-  - All notes, templates, settings, and audio dictations reside solely on-device in internal SQLite Room storage and DataStore.
+  - 100% offline-functional core: Zero analytics, zero crash-reporting servers, zero external accounts. `INTERNET` and `ACCESS_NETWORK_STATE` permissions are strictly reserved for the optional user-selected `GEMINI_API` batch voice-journal engine.
+  - All notes, templates, settings, and audio dictations reside solely on-device in internal SQLite Room storage, DataStore, and private cache/queue directories.
 
 ---
 
@@ -435,9 +435,15 @@
           currentScreen == "DAILY_JOURNAL_MANAGER" -> viewModel.onBackFromDailyJournalManager()
           currentScreen != "EDITOR" -> viewModel.navigateTo("EDITOR")
           
-          // Priority 4: Voice recording active -> Prevent exit; display warning toast
+          // Priority 4: Voice recording or batch voice journal active -> Prevent exit; display warning toast
           dictationState !is DictationState.Idle -> {
               Toast.makeText(this, "Recording in progress. Tap mic to pause or stop.", Toast.LENGTH_SHORT).show()
+          }
+          voiceJournalState is VoiceJournalState.Recording ||
+              voiceJournalState is VoiceJournalState.Paused ||
+              voiceJournalState is VoiceJournalState.Trimming ||
+              voiceJournalState is VoiceJournalState.Transcribing -> {
+              Toast.makeText(this, "Voice journal in progress. Pause, stop, or cancel first.", Toast.LENGTH_SHORT).show()
           }
           
           // Priority 5: Editing mode active -> Switch to Reading Mode
@@ -460,3 +466,62 @@
 - **Immersive Mode Bounds**:
   - Immersive full-screen mode (hiding the Android system navigation bar) is strictly confined to Reading Mode on `EditorScreen`.
   - The navigation bar is immediately restored whenever navigating to Editing Mode, Calendar, Settings, or opening dialogs.
+
+---
+
+## 15. Batch Voice-Journaling Subsystem (Standalone)
+- **Coexistence Invariant**: Lives under `com.example.engine.voicejournal` and `com.example.engine.voicejournal.audio` alongside `SpeechSupervisor` without modifying live `SpeechRecognizer` dictation flows or existing `EditorScreen` UI.
+- **Engine Contract & Registry (`VoiceJournalModels.kt`, `TranscriptionEngine.kt`, `VoiceJournalEngineRegistry.kt`)**:
+  - `VoiceJournalEngineType`: `SHERPA_ZIPFORMER_BN` ("Zipformer BN", Offline • Fast, pill "Zipformer", Bengali-focused), `QWEN3_ASR_BN` ("Qwen3-ASR BN", Offline • Accurate, pill "Qwen3", Bengali fine-tuned), `GEMINI_API` ("Gemini API", Cloud • Mixed BN/EN, pill "Gemini", BN/EN code-switching).
+  - `EngineReadinessStatus`: `Ready`, `MissingModel`, `MissingApiKey`, `MissingRuntime`, `LowMemoryWarning`.
+  - `VoiceJournalState`: `Idle`, `Recording`, `Paused`, `Trimming`, `Transcribing`, `QueuedOffline`, `Error`.
+  - `TranscriptionInput` / `TranscriptionResult` and `TranscriptionEngine` (`checkReadiness`, `transcribe`, `cancel`, `release`).
+  - `VoiceJournalEngineRegistry`: holds lazy engine instances, exposes `selectedEngineType` and `readinessMap: StateFlow<Map<VoiceJournalEngineType, EngineReadinessStatus>>`, unloads inactive engine weights on switch and `onTrimMemory` without destroying active recording buffers or lightweight wrapper instances. All three engines (`SHERPA_ZIPFORMER_BN`, `QWEN3_ASR_BN`, `GEMINI_API`) are registered in `KothaPadApp.kt`.
+- **Shared SAF Model Asset Manager (`ModelAssetManager.kt`)**:
+  - Manages `context.filesDir/voice_models/` (`sherpa_zipformer_bn/`, `qwen3_asr_bn/`).
+  - Imports via SAF ZIP (`ACTION_OPEN_DOCUMENT`) or folder tree (`ACTION_OPEN_DOCUMENT_TREE`) on `Dispatchers.IO` with progress callbacks, strict Zip Slip canonical-path checks, atomic `.tmp` staging, pre-swap validation, and `.bak` rollback safety.
+  - Auto-validates Zipformer (`*encoder*.onnx` preferring `*int8*.onnx`, `*decoder*.onnx`, `*joiner*.onnx`, `tokens.txt` up to depth 2) and Qwen3-ASR weights (`*.onnx`, `*.gguf`, `*.bin`, `*.safetensors`, `*.litertlm`, `*.tflite` + metadata/tokenizer detection, format reporting, zero-byte corruption guard).
+  - Exposes `deleteModel()` (invoking registered engine release hooks first) and `getStorageSummary()` / `getModelStorageBytes()`.
+- **Offline Engine #1 — `sherpa-onnx` Zipformer BN (`com.example.engine.voicejournal.sherpa.SherpaZipformerEngine.kt`)**:
+  - Reflection-safe `SherpaOnnxBridge` over `com.k2fsa.sherpa.onnx` (`OfflineRecognizer` / `OnlineRecognizer`, transducer config, `numThreads = 4`, `provider = "cpu"`, `sampleRate = 16000`, `featureDim = 80`) catching `UnsatisfiedLinkError` / missing classes cleanly with actionable placement instructions (`jniLibs/arm64-v8a/libonnxruntime.so`, `libsherpa-onnx-jni.so`, `app/libs/` JAR/AAR).
+  - Streams trimmed 16 kHz mono WAV in 0.75 s chunks (12,000 samples), supports incremental decode for online mode, appends 0.8 s trailing silence zeros before `inputFinished()`, supports cooperative cancellation between chunks, cleans Bengali output whitespace, and reuses initialized recognizer under a `Mutex`.
+  - ProGuard keeps `com.k2fsa.sherpa.onnx.**`; `app/build.gradle.kts` sets `packaging.jniLibs.useLegacyPackaging = false` for Android 12+ 16 KB page alignment compatibility.
+- **Offline Engine #2 — Qwen3-ASR 0.6B Bangla (`com.example.engine.voicejournal.qwen/`)**:
+  - Pluggable `Qwen3RuntimeBackend` + `Qwen3InferenceConfig` + `Qwen3BackendResolver` (never fabricates output; reports `MissingRuntime` when no ONNX/GGML/LiteRT backend is linked).
+  - `Qwen3AsrBanglaEngine`: pre-flight free RAM safety check (`>= 1400 MB`, else `LowMemoryWarning`), dynamic ARM64 CPU thread cap (4 threads on octa-core), single-threaded inference executor for native thread affinity, OOM catch/unload guard, and automatic unload on engine switch or `TRIM_MEMORY_RUNNING_LOW`/`TRIM_MEMORY_COMPLETE`.
+  - `Qwen3AudioHelpers` & `WavChunkReader`: pure-Kotlin streaming overlapping-window chunker (25 s chunks, 2 s overlap) and 1–6 word normalized Bangla/English boundary deduplication merger (`mergeOverlappingTranscripts`) + `cleanBengaliTranscript`.
+- **Non-Secret Preferences & Backup Sync (`PreferencesManager.kt`)**:
+  - Registered in `KNOWN_PREF_TYPES`: `vj_selected_engine`, `vj_silence_trim_enabled` (`true`), `vj_min_silence_ms` (`1200`, clamped `500..4000`), `vj_keep_padding_ms` (`300`, clamped `100..800`), `vj_rms_threshold` (`0.025f`, clamped `0.005f..0.15f`), `vj_gemini_model` (`gemini-2.5-flash`), `vj_delete_audio_after_success` (`true`), `vj_auto_retry_offline` (`true`).
+  - **Security Rule**: Gemini API key is NEVER stored in DataStore or registered in `KNOWN_PREF_TYPES` / `settings.json`.
+- **Encrypted Secret Storage (`SecureKeyStore.kt`)**:
+  - Uses Android Keystore (`AES/GCM/NoPadding`, 256-bit key alias `kothapad_voice_journal_gemini_key_v1`) storing Base64 ciphertext + IV in private SharedPreferences `voice_journal_secrets`.
+  - `voice_journal_secrets.xml` is explicitly excluded in both `res/xml/backup_rules.xml` and `res/xml/data_extraction_rules.xml` (`cloud-backup` and `device-transfer`).
+- **Foreground Execution Service (`VoiceJournalForegroundService.kt`)**:
+  - Declared in `AndroidManifest.xml` with `foregroundServiceType="microphone|dataSync"` and `exported="false"`.
+  - Uses `microphone` FGS type during recording/paused phases and `dataSync` during trimming/transcribing phases for Android 12–16 (`targetSdk 36`) and MIUI/HyperOS stability.
+  - Low-importance channel `voice_journal_channel` with live phase text and Cancel action pending intent.
+  - Bounded partial `WakeLock` (10-minute max timeout) acquired only during trimming/transcription and always released in phase transition/destroy/cancel.
+  - Added manifest permissions: `FOREGROUND_SERVICE_DATA_SYNC`, `INTERNET`, `ACCESS_NETWORK_STATE`.
+- **Audio Capture, Trimming, Compression & Storage (`com.example.engine.voicejournal.audio`)**:
+  - `VoiceJournalRecorder.kt`: Uses `AudioRecord` (16 kHz mono PCM 16-bit, `VOICE_RECOGNITION` with `MIC` fallback), reuses `speechSupervisor.audioSourceDetector` for wired/Bluetooth SCO routing, supports `start`/`pause`/`resume`/`stop(): File?`/`cancel`, streams normalized `audioLevelRms` and monotonic `elapsedRecordingMs` (excluding pauses), enforces 15-minute max duration cap, guards against self-join deadlock on auto-stop, and outputs a valid 44-byte RIFF/WAVE `.wav` file.
+  - `SilenceTrimmer.kt`: Pure-Kotlin two-pass streaming 20 ms-frame RMS trimmer (never loads whole recording into RAM), adaptive 15th-percentile noise floor estimator, `<100 ms` micro-burst filter, `minSilenceMs` hysteresis, interior `keepPaddingMs` preservation, `150–250 ms` edge padding, `<400 ms` speech `NoSpeechDetected` guard, zero-cut WAV wrap bypass when disabled, and reusable WAV header inspector/writer.
+  - `AudioCompressor.kt`: Pure Android `MediaCodec` + `MediaMuxer` AAC-LC `.m4a` encoder (`48_000` bps default) with full EOS draining and safe fallback returning the original WAV file on any encoder/muxer failure.
+  - `VoiceJournalFileManager.kt`: Manages transient `cacheDir/voice_journal/` (`raw_*.pcm`, `recorded_*.wav`, `trimmed_*.wav`, `upload_*.m4a`) and durable `filesDir/voice_journal_queue/`; neither is swept into `BackupManager` ZIP archives. `KothaPadApp.onCreate()` runs stale cache cleanup (`maxAgeHours = 24`) on `Dispatchers.IO`.
+- **Cloud Engine #3 — Gemini API (`com.example.engine.voicejournal.gemini.GeminiTranscriptionEngine.kt`)**:
+  - Uses standard `java.net.HttpURLConnection` (`connectTimeout = 20s`, `readTimeout = 120s`) + `org.json.JSONObject` (zero heavy SDK dependencies).
+  - Reads the API key exclusively from `SecureKeyStore.getGeminiApiKey()` and model ID from `PreferencesManager.vjGeminiModel`; returns `EngineReadinessStatus.MissingApiKey` when blank.
+  - Compresses trimmed `.wav` to `.m4a` via `AudioCompressor.compressWavToM4a()` before Base64 (`NO_WRAP`) upload (falling back to `.wav` on failure), enforces a 14 MB inline audio payload safety guard, sends `temperature = 0.0` with a strict verbatim Bengali/English code-switching transcription prompt, checks `error`/`promptFeedback`/`finishReason`, and provides a lightweight `testConnection()` ping.
+  - Maps HTTP/network errors into `GeminiApiException(isRetryable)`: `429`, `500..504`, `UnknownHostException`, `SocketTimeoutException`, `ConnectException`, and `IOException` are retryable; `401`/`403`/`404`/`400` are non-retryable. API keys and request URLs are redacted/excluded from logs and exception messages.
+- **Offline Retry Queue & Worker (`com.example.engine.voicejournal.queue/`)**:
+  - `PendingTranscriptionQueue.kt`: Thread-safe (`Mutex`) atomic JSON manifest at `filesDir/voice_journal_queue/queue.json` tracking `PENDING`, `PROCESSING`, and `FAILED_PERMANENT` jobs (`MAX_AUTO_RETRIES = 5`), exposing `jobsFlow` and `pendingCountFlow`, and scheduling unique WorkManager `OneTimeWorkRequest` (`NetworkType.CONNECTED`, exponential backoff).
+  - `PendingTranscriptionWorker.kt`: `CoroutineWorker` (matching `AutoBackupWorker`) recovering stale `PROCESSING` jobs, transcribing queued audio, appending text to target Room `Note` using `SpacingPipelineStep`-only (bypassing `SpokenCommandsPipelineStep`), recomputing `wordCount`/`charCount`/`statsStale = false`, notifying `VoiceJournalCoordinator.notifyBackgroundNoteUpdated()`, deleting audio when `vj_delete_audio_after_success` is true, and posting subtle completion notifications on `voice_journal_channel`.
+- **Coordinator & Safe Pipeline Bridge (`VoiceJournalCoordinator.kt`)**:
+  - Orchestrates `Idle -> Recording -> Paused -> Trimming -> Transcribing -> Idle / QueuedOffline / Error`, manages `VoiceJournalForegroundService` phase transitions and cancel callback, enforces mutual exclusion with `SpeechSupervisor` live dictation, and persists `targetNoteId` + cursor offset when capture begins.
+  - Runs **only** `SpacingPipelineStep` + whitespace normalization (`normalizeBatchTranscript`), strictly bypassing `SpokenCommandsPipelineStep` so spoken command phrases remain literal text in batch journals; live `SpeechSupervisor` dictation keeps the full `TextPipeline`.
+  - Automatically moves audio to `PendingTranscriptionQueue` on retryable Gemini failures when `vj_auto_retry_offline` is enabled; cleans transient cache only after confirmed DB persistence when `vj_delete_audio_after_success` is enabled; `release()` safely skips teardown while active.
+- **UI Entry Points & Settings (`EditorToolBar.kt`, `EditorSideRailLayout.kt`, `EditorFloatingCluster.kt`, `EditorScreen.kt`, `VoiceJournalStatusBanner.kt`, `VoiceModelPickerSheet.kt`, `SettingsScreen.kt`, `VoiceJournalSettingsSection.kt`)**:
+  - Compact model selector pill chip next to `TOOLBAR_ITEM_DICTATION_STATUS` (green/amber/red readiness dot + engine icon/short label; tap opens `VoiceModelPickerSheet`, long-press cycles next ready engine).
+  - Single compact circular Batch/AI Voice Journal button (purple `#7C4DFF` accent ring) placed directly above the vertical side rail (preserving `railButtonOrder`) and beside the bottom cluster Mic button when side rail is disabled; drives `HorizontalRecordingWaveform` with `voiceJournalAudioLevelRms` during batch recording.
+  - `VoiceJournalStatusBanner`: Inline status bar with elapsed timer, Pause/Resume, Cancel, Finish & Transcribe, progress indicator, cached-audio Retry, and queue/error notices; `EditorScreen` keeps screen on while active and disables swipe navigation while `VoiceModelPickerSheet` is open.
+  - Collapsible `"Voice Journal Engines (Offline & Cloud)"` section in `SettingsScreen.kt` (via `VoiceJournalSettingsSection.kt`) providing default engine chips, Gemini API key/model/Test Connection card with privacy notice, Sherpa-ONNX Zipformer BN and Qwen3-ASR 0.6B Bangla SAF ZIP/folder import & delete cards (with live progress and RAM advisory), silence trimming/audio toggles & sliders, and Pending Offline Queue controls (`Retry All Now`, `Clear Failed`).
+  - `MainActivity.kt` closes `VoiceModelPickerSheet` at BackHandler Priority 2 and guards against accidental exit when `voiceJournalState` is `Recording`, `Paused`, `Trimming`, or `Transcribing`.

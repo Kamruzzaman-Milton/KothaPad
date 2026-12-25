@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
             val editingKey by viewModel.editingKey.collectAsState()
             val userWantsBuiltIn by viewModel.userWantsBuiltInKeyboard.collectAsState()
             val dictationState by viewModel.dictationState.collectAsState()
+            val voiceJournalState by viewModel.voiceJournalState.collectAsState()
+            val showVoiceModelPicker by viewModel.showVoiceModelPicker.collectAsState()
             val onboardingCompleted by viewModel.onboardingCompletedPref.collectAsState()
             val isReadingMode by viewModel.isReadingMode.collectAsState()
             val showFinishSetupDialog by viewModel.showFinishSetupDialog.collectAsState()
@@ -132,6 +134,9 @@ class MainActivity : ComponentActivity() {
                     showTemplatesSheet -> {
                         viewModel.showTemplatesSheet.value = false
                     }
+                    showVoiceModelPicker -> {
+                        viewModel.showVoiceModelPicker.value = false
+                    }
                     !onboardingCompleted -> {
                         viewModel.completeOnboarding()
                     }
@@ -153,9 +158,15 @@ class MainActivity : ComponentActivity() {
                         viewModel.navigateTo("EDITOR")
                     }
 
-                    // Priority 6: Recording/dictation active -> do NOT stop or exit, show toast
+                    // Priority 6: Recording/dictation or batch voice journal active -> do NOT stop or exit, show toast
                     dictationState !is DictationState.Idle -> {
                         Toast.makeText(this@MainActivity, "Recording in progress. Tap mic to pause or stop.", Toast.LENGTH_SHORT).show()
+                    }
+                    voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Recording ||
+                        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Paused ||
+                        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Trimming ||
+                        voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Transcribing -> {
+                        Toast.makeText(this@MainActivity, "Voice journal in progress. Pause, stop, or cancel first.", Toast.LENGTH_SHORT).show()
                     }
 
                     // Priority 7: Editing mode active -> Switch to Reading mode (primary workspace)
@@ -219,244 +230,15 @@ class MainActivity : ComponentActivity() {
                                 enter = slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(160)),
                                 exit = slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140))
                             ) {
-                                val dictationMode by viewModel.dictationModePref.collectAsState()
-                                val timedMinutes by viewModel.timedMinutesPref.collectAsState()
-                                val pauseToleranceSec by viewModel.pauseToleranceSecPref.collectAsState()
-                                val idleAutoStopMin by viewModel.idleAutoStopMinPref.collectAsState()
-                                val muteBeepMethod by viewModel.muteBeepMethodPref.collectAsState()
-                                val insertionMode by viewModel.insertionModePref.collectAsState()
-                                val offlinePreferred by viewModel.offlinePreferredPref.collectAsState()
-                                val keepScreenOn by viewModel.keepScreenOnPref.collectAsState()
-                                val defaultLang by viewModel.defaultLanguage.collectAsState()
-                                val fontSize by viewModel.editorFontSize.collectAsState()
-                                val lineSpacing by viewModel.editorLineSpacing.collectAsState()
-                                val fontFamily by viewModel.editorFontFamily.collectAsState()
-                                val pipelineSpacing by viewModel.pipelineSpacingPref.collectAsState()
-                                val pipelineAutoCap by viewModel.pipelineAutoCapPref.collectAsState()
-                                val pipelineCommands by viewModel.pipelineCommandsPref.collectAsState()
-                                val showWordCount by viewModel.showWordCountPref.collectAsState()
-                                val showNoteMetrics by viewModel.showNoteMetricsInList.collectAsState()
-                                val noteMetricsStyle by viewModel.noteMetricsStyle.collectAsState()
-                                val noteMetricsOrder by viewModel.noteMetricsOrder.collectAsState()
-                                val noteMetricsHiddenItems by viewModel.noteMetricsHiddenItems.collectAsState()
-                                val keyHeightDp by viewModel.keyboardKeyHeightDp.collectAsState()
-                                val keyFontSizeSp by viewModel.keyboardFontSizeSp.collectAsState()
-                                val keyHaptic by viewModel.keyboardHaptic.collectAsState()
-                                val keyHoldBehavior by viewModel.keyboardHoldBehavior.collectAsState()
-                                val activeKeyboardIndex by viewModel.activeKeyboardIndex.collectAsState()
-
-                                val customFontName by viewModel.customFontName.collectAsState()
-                                val customFontPath by viewModel.customFontPath.collectAsState()
-                                val letterSpacing by viewModel.editorLetterSpacing.collectAsState()
-                                val paragraphSpacing by viewModel.editorParagraphSpacing.collectAsState()
-                                val textAlignment by viewModel.editorTextAlignment.collectAsState()
-                                val marginDp by viewModel.editorMarginDp.collectAsState()
-                                val maxWidthDp by viewModel.editorMaxWidthDp.collectAsState()
-                                val toolbarItemOrder by viewModel.toolbarItemOrder.collectAsState()
-                                val toolbarHiddenItems by viewModel.toolbarHiddenItems.collectAsState()
-                                val micButtonSize by viewModel.micButtonSize.collectAsState()
-                                val micButtonShape by viewModel.micButtonShape.collectAsState()
-                                val micButtonColor by viewModel.micButtonColor.collectAsState()
-                                val micButtonPosition by viewModel.micButtonPosition.collectAsState()
-                                val micButtonOffsetY by viewModel.micButtonOffsetY.collectAsState()
-                                val statusChipStyle by viewModel.statusChipStyle.collectAsState()
-                                val uiDensity by viewModel.uiDensity.collectAsState()
-                                val dictationAnimationStyle by viewModel.dictationAnimationStyle.collectAsState()
-                                val hapticsLevel by viewModel.hapticsLevel.collectAsState()
-                                val floatingLayoutSettings by viewModel.floatingLayoutSettings.collectAsState()
-                                val markdownSettings by viewModel.markdownSettings.collectAsState()
-                                val trashedNotes by viewModel.trashedNotes.collectAsState()
-
-                                val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsState()
-                                val autoBackupSchedule by viewModel.autoBackupSchedule.collectAsState()
-                                val autoBackupCustomValue by viewModel.autoBackupCustomValue.collectAsState()
-                                val autoBackupCustomUnit by viewModel.autoBackupCustomUnit.collectAsState()
-                                val autoBackupOnAppOpen by viewModel.autoBackupOnAppOpen.collectAsState()
-                                val autoBackupKeepCount by viewModel.autoBackupKeepCount.collectAsState()
-                                val autoBackupLocationUri by viewModel.autoBackupLocationUri.collectAsState()
-                                val autoBackupOnlyCharging by viewModel.autoBackupOnlyCharging.collectAsState()
-                                val autoBackupSkipLowStorage by viewModel.autoBackupSkipLowStorage.collectAsState()
-                                val autoBackupLastTime by viewModel.autoBackupLastTime.collectAsState()
-                                val autoBackupLastSize by viewModel.autoBackupLastSize.collectAsState()
-                                val autoBackupLastStatus by viewModel.autoBackupLastStatus.collectAsState()
-                                val scheduledReminders by viewModel.scheduledReminders.collectAsState()
-                                val floatingNotificationConfig by viewModel.floatingNotificationConfig.collectAsState()
-                                val defaultReminderMessage by viewModel.defaultReminderMessage.collectAsState()
-                                val persistentNotificationEnabled by viewModel.persistentNotificationEnabled.collectAsState()
-
-                                SettingsScreen(
-                                    dictationMode = dictationMode,
-                                    timedMinutes = timedMinutes,
-                                    pauseToleranceSeconds = pauseToleranceSec,
-                                    idleAutoStopMinutes = idleAutoStopMin,
-                                    muteBeepMethod = muteBeepMethod,
-                                    insertionMode = insertionMode,
-                                    offlinePreferred = offlinePreferred,
-                                    keepScreenOn = keepScreenOn,
-                                    defaultLanguage = defaultLang,
+                                com.example.ui.settings.SettingsScreenHost(
+                                    viewModel = viewModel,
                                     appTheme = appTheme,
-                                    fontSize = fontSize,
-                                    lineSpacing = lineSpacing,
-                                    fontFamily = fontFamily,
-                                    pipelineSpacing = pipelineSpacing,
-                                    pipelineAutoCap = pipelineAutoCap,
-                                    pipelineCommands = pipelineCommands,
-                                    showWordCount = showWordCount,
-                                    customPrimaryColor = customPrimary,
-                                    customBackgroundColor = customBg,
-                                    customSurfaceColor = customSurface,
-                                    customTextColor = customText,
-                                    customSecondaryColor = customSecondary,
-                                    onCustomThemeColorsChange = { p, b, s, t, sec -> viewModel.setCustomThemeColors(p, b, s, t, sec) },
-                                    customFontName = customFontName,
-                                    customFontPath = customFontPath,
-                                    letterSpacing = letterSpacing,
-                                    paragraphSpacing = paragraphSpacing,
-                                    textAlignment = textAlignment,
-                                    marginDp = marginDp,
-                                    maxWidthDp = maxWidthDp,
-                                    onCustomFontChange = { name, path -> viewModel.setCustomFont(name, path) },
-                                    onLetterSpacingChange = { viewModel.setLetterSpacing(it) },
-                                    onParagraphSpacingChange = { viewModel.setParagraphSpacing(it) },
-                                    onTextAlignmentChange = { viewModel.setTextAlignment(it) },
-                                    onMarginDpChange = { viewModel.setMarginDp(it) },
-                                    onMaxWidthDpChange = { viewModel.setMaxWidthDp(it) },
-                                    toolbarItemOrder = toolbarItemOrder,
-                                    toolbarHiddenItems = toolbarHiddenItems,
-                                    onMoveToolbarItem = { from, to -> viewModel.moveToolbarItem(from, to) },
-                                    onToggleToolbarItemVisibility = { viewModel.toggleToolbarItemVisibility(it) },
-                                    onResetToolbarOrder = { viewModel.resetToolbarOrder() },
-                                    micButtonSize = micButtonSize,
-                                    micButtonShape = micButtonShape,
-                                    micButtonColor = micButtonColor,
-                                    micButtonPosition = micButtonPosition,
-                                    micButtonOffsetY = micButtonOffsetY,
-                                    onMicButtonSizeChange = { viewModel.setMicButtonSize(it) },
-                                    onMicButtonShapeChange = { viewModel.setMicButtonShape(it) },
-                                    onMicButtonColorChange = { viewModel.setMicButtonColor(it) },
-                                    onMicButtonPositionChange = { viewModel.setMicButtonPosition(it) },
-                                    onMicButtonOffsetYChange = { viewModel.setMicButtonOffsetY(it) },
-                                    statusChipStyle = statusChipStyle,
-                                    uiDensity = uiDensity,
-                                    cornerRadiusDp = cornerRadiusDp,
-                                    dictationAnimationStyle = dictationAnimationStyle,
-                                    hapticsLevel = hapticsLevel,
-                                    onStatusChipStyleChange = { viewModel.setStatusChipStyle(it) },
-                                    onUiDensityChange = { viewModel.setUiDensity(it) },
-                                    onCornerRadiusDpChange = { viewModel.setCornerRadiusDp(it) },
-                                    onDictationAnimationStyleChange = { viewModel.setDictationAnimationStyle(it) },
-                                    onHapticsLevelChange = { viewModel.setHapticsLevel(it) },
-                                    activeKeyboardIndex = activeKeyboardIndex,
-                                    onActiveKeyboardIndexChange = { viewModel.setActiveKeyboardIndex(it) },
-                                    keyboardKeyHeightDp = keyHeightDp,
-                                    keyboardFontSizeSp = keyFontSizeSp,
-                                    keyboardHaptic = keyHaptic,
-                                    keyboardHoldBehavior = keyHoldBehavior,
-                                    onKeyboardKeyHeightChange = { viewModel.setKeyboardKeyHeightDp(it) },
-                                    onKeyboardFontSizeChange = { viewModel.setKeyboardFontSizeSp(it) },
-                                    onKeyboardHapticChange = { viewModel.setKeyboardHaptic(it) },
-                                    onKeyboardHoldBehaviorChange = { viewModel.setKeyboardHoldBehavior(it) },
-                                    onResetKeyboardLayout = { idx -> viewModel.resetKeyboardLayout(idx) },
-                                    onExportKeyboardLayout = { idx -> viewModel.exportKeyboardLayoutJson(idx) },
-                                    onImportKeyboardLayout = { json, idx -> viewModel.importKeyboardLayoutJson(json, idx) },
-                                    onDictationModeChange = { viewModel.setDictationModePref(it) },
-                                    onTimedMinutesChange = { viewModel.setTimedMinutesPref(it) },
-                                    onPauseToleranceChange = { viewModel.setPauseToleranceSecPref(it) },
-                                    onIdleAutoStopChange = { viewModel.setIdleAutoStopMinPref(it) },
-                                    onMuteBeepMethodChange = { viewModel.setMuteBeepMethodPref(it) },
-                                    onInsertionModeChange = { viewModel.setInsertionModePref(it) },
-                                    onOfflinePreferredChange = { viewModel.setOfflinePreferredPref(it) },
-                                    onKeepScreenOnChange = { viewModel.setKeepScreenOnPref(it) },
-                                    onAppThemeChange = { viewModel.setAppThemePref(it) },
-                                    onFontSizeChange = { viewModel.setFontSize(it) },
-                                    onLineSpacingChange = { viewModel.setLineSpacing(it) },
-                                    onFontFamilyChange = { viewModel.setFontFamily(it) },
-                                    onPipelineSpacingChange = { viewModel.setPipelineSpacingPref(it) },
-                                    onPipelineAutoCapChange = { viewModel.setPipelineAutoCapPref(it) },
-                                    onPipelineCommandsChange = { viewModel.setPipelineCommandsPref(it) },
-                                    onShowWordCountChange = { viewModel.setShowWordCountPref(it) },
-                                    showNoteMetrics = showNoteMetrics,
-                                    noteMetricsStyle = noteMetricsStyle,
-                                    noteMetricsOrder = noteMetricsOrder,
-                                    noteMetricsHiddenItems = noteMetricsHiddenItems,
-                                    onShowNoteMetricsChange = { viewModel.setShowNoteMetricsInList(it) },
-                                    onNoteMetricsStyleChange = { viewModel.setNoteMetricsStyle(it) },
-                                    onMoveNoteMetricItem = { from, to -> viewModel.moveNoteMetricItem(from, to) },
-                                    onToggleNoteMetricVisibility = { viewModel.toggleNoteMetricVisibility(it) },
-                                    onResetNoteMetricsOrder = { viewModel.resetNoteMetricsOrder() },
-                                    onOpenMarkdownSettings = { viewModel.navigateTo("MARKDOWN_SETTINGS") },
-                                    floatingLayoutSettings = floatingLayoutSettings,
-                                    onFloatingUseSideRailChange = { viewModel.setFloatingUseSideRail(it) },
-                                    onRailSideChange = { viewModel.setRailSide(it) },
-                                    onRailScaleChange = { viewModel.setRailScale(it) },
-                                    onRailBottomOffsetChange = { viewModel.setRailBottomOffsetDp(it) },
-                                    onRailSpacingChange = { viewModel.setRailSpacingDp(it) },
-                                    onRailKeepTextClearChange = { viewModel.setRailKeepTextClear(it) },
-                                    onMoveRailButtonItem = { from, to -> viewModel.moveRailButtonItem(from, to) },
-                                    onResetRailButtonOrder = { viewModel.resetRailButtonOrder() },
-                                    onToggleScaleChange = { viewModel.setToggleScale(it) },
-                                    onToggleBottomOffsetChange = { viewModel.setToggleBottomOffsetDp(it) },
-                                    onToggleGapChange = { viewModel.setToggleGapDp(it) },
-                                    onFormatBarScaleChange = { viewModel.setFormatBarScale(it) },
-                                    onFormatBarBottomOffsetChange = { viewModel.setFormatBarBottomOffsetDp(it) },
-                                    onFormatBarWidthPercentChange = { viewModel.setFormatBarWidthPercent(it) },
-                                    onFormatBarAlignmentChange = { viewModel.setFormatBarAlignment(it) },
-                                    onFormatBarVisibleDuringDictationChange = { viewModel.setFormatBarVisibleDuringDictation(it) },
-                                    onFormatBarVisibleWithoutCursorChange = { viewModel.setFormatBarVisibleWithoutCursor(it) },
-                                    markdownSettings = markdownSettings,
-                                    onUpdateMarkdownSettings = { viewModel.updateMarkdownSettings(it) },
-                                    onWaveformScaleChange = { viewModel.setWaveformScale(it) },
-                                    onWaveformShowChange = { viewModel.setWaveformShow(it) },
-                                    onReadingNavBottomOffsetChange = { viewModel.setReadingNavBottomOffsetDp(it) },
-                                    onReadingNavButtonSizeChange = { viewModel.setReadingNavButtonSizeDp(it) },
-                                    onResetFloatingLayout = { viewModel.resetFloatingLayoutToDefaults() },
-
-                                    templates = allStamps,
-                                    onSaveTemplate = { viewModel.saveTemplate(it) },
-                                    onDeleteTemplate = { viewModel.deleteTemplate(it) },
-                                    onPinTemplate = { viewModel.togglePinTemplate(it) },
-                                    onReorderTemplates = { viewModel.reorderTemplates(it) },
-                                    trashedNotes = trashedNotes,
-                                    onRestoreNote = { viewModel.restoreNote(it) },
-                                    onPermanentlyDeleteNote = { viewModel.permanentlyDeleteNote(it) },
-                                    onEmptyTrash = { viewModel.emptyTrash() },
-                                    onExportBackup = { uri, cb -> viewModel.exportBackup(uri, cb) },
-                                    onValidateBackup = { uri, cb -> viewModel.validateBackup(uri, cb) },
-                                    onRestoreBackup = { backup, cb -> viewModel.restoreBackup(backup, cb) },
-                                    autoBackupEnabled = autoBackupEnabled,
-                                    autoBackupSchedule = autoBackupSchedule,
-                                    autoBackupCustomValue = autoBackupCustomValue,
-                                    autoBackupCustomUnit = autoBackupCustomUnit,
-                                    autoBackupOnAppOpen = autoBackupOnAppOpen,
-                                    autoBackupKeepCount = autoBackupKeepCount,
-                                    autoBackupLocationUri = autoBackupLocationUri,
-                                    autoBackupOnlyCharging = autoBackupOnlyCharging,
-                                    autoBackupSkipLowStorage = autoBackupSkipLowStorage,
-                                    autoBackupLastTime = autoBackupLastTime,
-                                    autoBackupLastSize = autoBackupLastSize,
-                                    autoBackupLastStatus = autoBackupLastStatus,
-                                    onAutoBackupEnabledChange = { viewModel.setAutoBackupEnabled(it) },
-                                    onAutoBackupScheduleChange = { viewModel.setAutoBackupSchedule(it) },
-                                    onAutoBackupCustomIntervalChange = { v, u -> viewModel.setAutoBackupCustomInterval(v, u) },
-                                    onAutoBackupOnAppOpenChange = { viewModel.setAutoBackupOnAppOpen(it) },
-                                    onAutoBackupKeepCountChange = { viewModel.setAutoBackupKeepCount(it) },
-                                    onAutoBackupLocationUriChange = { viewModel.setAutoBackupLocationUri(it) },
-                                    onAutoBackupOnlyChargingChange = { viewModel.setAutoBackupOnlyCharging(it) },
-                                    onAutoBackupSkipLowStorageChange = { viewModel.setAutoBackupSkipLowStorage(it) },
-                                    onTriggerManualAutoBackup = { cb -> viewModel.triggerManualAutoBackup(cb) },
-                                    onViewAutoBackupsClick = { viewModel.navigateTo("AUTO_BACKUP_RESTORE") },
-                                    scheduledReminders = scheduledReminders,
-                                    floatingNotificationConfig = floatingNotificationConfig,
-                                    onSaveScheduledReminder = { viewModel.saveScheduledReminder(it) },
-                                    onDeleteScheduledReminder = { viewModel.deleteScheduledReminder(it) },
-                                    onToggleScheduledReminderEnabled = { id, en -> viewModel.toggleScheduledReminderEnabled(id, en) },
-                                    onUpdateFloatingNotificationConfig = { viewModel.updateFloatingNotificationConfig(it) },
-                                    onPreviewFloatingNotification = { viewModel.previewFloatingNotification(it) },
-                                    defaultReminderMessage = defaultReminderMessage,
-                                    onDefaultReminderMessageChange = { viewModel.setDefaultReminderMessage(it) },
-                                    persistentNotificationEnabled = persistentNotificationEnabled,
-                                    onPersistentNotificationEnabledChange = { viewModel.setPersistentNotificationEnabled(it) },
-                                    onBackClick = { viewModel.navigateTo("EDITOR") }
+                                    customPrimary = customPrimary,
+                                    customBg = customBg,
+                                    customSurface = customSurface,
+                                    customText = customText,
+                                    customSecondary = customSecondary,
+                                    cornerRadiusDp = cornerRadiusDp
                                 )
                             }
 

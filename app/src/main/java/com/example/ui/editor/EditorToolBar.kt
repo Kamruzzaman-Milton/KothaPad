@@ -2,9 +2,11 @@ package com.example.ui.editor
 
 import android.view.HapticFeedbackConstants
 import android.view.View
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,10 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardHide
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -40,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AudioSourceType
 import com.example.data.model.DictationState
+import com.example.engine.voicejournal.EngineReadinessStatus
+import com.example.engine.voicejournal.VoiceJournalEngineType
 import com.example.ui.theme.MicErrorRed
 import com.example.ui.theme.MicPausedAmber
 import com.example.ui.theme.MicRestartingBlue
@@ -71,6 +78,7 @@ val DEFAULT_TOOLBAR_ORDER = listOf(
     TOOLBAR_ITEM_AUDIO_SOURCE
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EditorToolBar(
     isInAppKeyboardActive: Boolean,
@@ -91,7 +99,11 @@ fun EditorToolBar(
     statusChipStyle: String = "PILL",
     hapticsLevel: String = "MEDIUM",
     sessionDurationSec: Long = 0L,
-    onTimerClick: (() -> Unit)? = null
+    onTimerClick: (() -> Unit)? = null,
+    voiceJournalEngine: VoiceJournalEngineType? = null,
+    voiceJournalReadiness: EngineReadinessStatus? = null,
+    onVoiceEnginePillClick: (() -> Unit)? = null,
+    onVoiceEnginePillLongClick: (() -> Unit)? = null
 ) {
     val scrollState = rememberScrollState()
     val view = LocalView.current
@@ -183,6 +195,77 @@ fun EditorToolBar(
                                         color = chipColor
                                     )
                                 )
+                            }
+                        }
+
+                        if (voiceJournalEngine != null && onVoiceEnginePillClick != null) {
+                            val dotColor = when (voiceJournalReadiness) {
+                                is EngineReadinessStatus.Ready -> Color(0xFF2E7D32)
+                                is EngineReadinessStatus.LowMemoryWarning -> Color(0xFFF9A825)
+                                is EngineReadinessStatus.MissingModel -> Color(0xFFF57C00)
+                                is EngineReadinessStatus.MissingApiKey,
+                                is EngineReadinessStatus.MissingRuntime -> MicErrorRed
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            }
+                            val engineIcon = when (voiceJournalEngine) {
+                                VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
+                                VoiceJournalEngineType.QWEN3_ASR_BN -> Icons.Default.Memory
+                                VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .then(
+                                        if (isOutline) {
+                                            Modifier.border(
+                                                1.dp,
+                                                Color(0xFF7C4DFF).copy(alpha = 0.55f),
+                                                chipShape
+                                            )
+                                        } else {
+                                            Modifier.background(
+                                                Color(0xFF7C4DFF).copy(alpha = 0.14f)
+                                            )
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = {
+                                            hapticFeedback()
+                                            onVoiceEnginePillClick()
+                                        },
+                                        onLongClick = {
+                                            hapticFeedback()
+                                            onVoiceEnginePillLongClick?.invoke()
+                                        }
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("voice_engine_pill_chip")
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                    Icon(
+                                        imageVector = engineIcon,
+                                        contentDescription = "Voice Journal Engine: ${voiceJournalEngine.displayName}",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = voiceJournalEngine.shortPillLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
