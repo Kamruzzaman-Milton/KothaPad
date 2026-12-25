@@ -16,11 +16,14 @@
 -dontwarn kotlinx.coroutines.**
 -keep class kotlinx.coroutines.** { *; }
 
-# sherpa-onnx JNI bindings (keep native methods and config fields for reflection/JNI)
+# sherpa-onnx JNI bindings (keep classes, constructors, fields, and native methods for JNI/reflection)
 -dontwarn com.k2fsa.sherpa.onnx.**
 -keep class com.k2fsa.sherpa.onnx.** { *; }
-
-# Pluggable Qwen3-ASR native backend contract
--keep interface com.example.engine.voicejournal.qwen.Qwen3RuntimeBackend { *; }
--keep class com.example.engine.voicejournal.qwen.Qwen3InferenceConfig { *; }
--keep class * implements com.example.engine.voicejournal.qwen.Qwen3RuntimeBackend { *; }
+-keepclassmembers class com.k2fsa.sherpa.onnx.** {
+    public <init>(...);
+    native <methods>;
+    *;
+}
+-keepclasseswithmembernames class com.k2fsa.sherpa.onnx.** {
+    native <methods>;
+}

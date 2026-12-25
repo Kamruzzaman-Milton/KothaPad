@@ -1,0 +1,3 @@
+# For Style B packaging only (sherpa-onnx JAR in app/libs/):
+# Place arm64-v8a libonnxruntime.so and libsherpa-onnx-jni.so here.
+# Do NOT place duplicate .so files here if using a full sherpa-onnx-*.aar in app/libs/.

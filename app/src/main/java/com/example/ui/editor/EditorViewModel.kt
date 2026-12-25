@@ -37,12 +37,16 @@ import com.example.engine.pipeline.StampProcessor
 import com.example.engine.pipeline.TextPipeline
 import com.example.service.DictationService
 import com.example.ui.keyboard.KeyboardLayouts
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -152,9 +156,6 @@ class EditorViewModel(
     private val _sherpaModelInfo = MutableStateFlow<com.example.engine.voicejournal.InstalledModelInfo?>(null)
     val sherpaModelInfo: StateFlow<com.example.engine.voicejournal.InstalledModelInfo?> = _sherpaModelInfo.asStateFlow()
 
-    private val _qwenModelInfo = MutableStateFlow<com.example.engine.voicejournal.InstalledModelInfo?>(null)
-    val qwenModelInfo: StateFlow<com.example.engine.voicejournal.InstalledModelInfo?> = _qwenModelInfo.asStateFlow()
-
     private val _modelImportProgress = MutableStateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>>(emptyMap())
     val modelImportProgress: StateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>> = _modelImportProgress.asStateFlow()
 
@@ -171,6 +172,53 @@ class EditorViewModel(
     val vjDeleteAudioAfterSuccessPref: StateFlow<Boolean> = preferencesManager.vjDeleteAudioAfterSuccess
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val vjAutoRetryOfflinePref: StateFlow<Boolean> = preferencesManager.vjAutoRetryOffline
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    // AI Note Refinement state & preferences
+    data class PreRefineSnapshot(
+        val noteId: Long,
+        val originalText: String,
+        val cursorPosition: Int,
+        val timestamp: Long
+    )
+
+    sealed class RefinementUiEvent {
+        data object MissingApiKey : RefinementUiEvent()
+        data class Refined(val modelUsed: String) : RefinementUiEvent()
+        data class Failed(val message: String) : RefinementUiEvent()
+        data object Cancelled : RefinementUiEvent()
+        data class Blocked(val message: String) : RefinementUiEvent()
+    }
+
+    private val _refinementState = MutableStateFlow<com.example.engine.voicejournal.gemini.RefinementState>(
+        com.example.engine.voicejournal.gemini.RefinementState.Idle
+    )
+    val refinementState: StateFlow<com.example.engine.voicejournal.gemini.RefinementState> =
+        _refinementState.asStateFlow()
+
+    private val _lastPreRefineSnapshot = MutableStateFlow<PreRefineSnapshot?>(null)
+    val lastPreRefineSnapshot: StateFlow<PreRefineSnapshot?> = _lastPreRefineSnapshot.asStateFlow()
+
+    private val _refinementEvents = MutableSharedFlow<RefinementUiEvent>(extraBufferCapacity = 4)
+    val refinementEvents: SharedFlow<RefinementUiEvent> = _refinementEvents.asSharedFlow()
+
+    private var refinementJob: Job? = null
+
+    val refineEnabledPref: StateFlow<Boolean> = preferencesManager.refineEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val refineGeminiModelPref: StateFlow<String> = preferencesManager.refineGeminiModel
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            PreferencesManager.DEFAULT_REFINE_GEMINI_MODEL
+        )
+    val refineCustomPromptPref: StateFlow<String> = preferencesManager.refineCustomPrompt
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            PreferencesManager.DEFAULT_REFINE_PROMPT
+        )
+    val refinePreserveMarkdownPref: StateFlow<Boolean> = preferencesManager.refinePreserveMarkdown
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     // Preferences Flows
@@ -509,9 +557,6 @@ class EditorViewModel(
             _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
                 com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
             )
-            _qwenModelInfo.value = vjApp.modelAssetManager.inspectModel(
-                com.example.engine.voicejournal.VoiceJournalEngineType.QWEN3_ASR_BN
-            )
         }
 
         // Load persisted keyboard layout from DataStore
@@ -710,6 +755,12 @@ class EditorViewModel(
             if (!current.isDeleted && !current.isArchived) {
                 flushAutoSave()
             }
+            // Cancel any active refinement and clear pre-refine undo snapshot when switching notes
+            if (refinementJob?.isActive == true) {
+                cancelRefinement()
+            }
+            _lastPreRefineSnapshot.value = null
+            _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Idle
         } else {
             autoSaveJob?.cancel()
         }
@@ -2590,9 +2641,6 @@ class EditorViewModel(
             _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
                 com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
             )
-            _qwenModelInfo.value = vjApp.modelAssetManager.inspectModel(
-                com.example.engine.voicejournal.VoiceJournalEngineType.QWEN3_ASR_BN
-            )
             vjApp.voiceJournalEngineRegistry.refreshReadiness()
             vjApp.pendingTranscriptionQueue.ensureLoaded()
         }
@@ -2702,8 +2750,182 @@ class EditorViewModel(
         }
     }
 
+    // --- AI Note Refinement (Gemini) ---
+
+    fun setRefineEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setRefineEnabled(enabled) }
+    }
+
+    fun setRefineGeminiModel(modelId: String) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setRefineGeminiModel(modelId) }
+    }
+
+    fun setRefineCustomPrompt(prompt: String) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setRefineCustomPrompt(prompt) }
+    }
+
+    fun setRefinePreserveMarkdown(preserve: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setRefinePreserveMarkdown(preserve) }
+    }
+
+    fun resetRefinePromptToDefault() {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferencesManager.setRefineCustomPrompt(PreferencesManager.DEFAULT_REFINE_PROMPT)
+        }
+    }
+
+    fun refineCurrentNote() {
+        if (_refinementState.value is com.example.engine.voicejournal.gemini.RefinementState.Refining) {
+            return
+        }
+
+        if (!vjApp.secureKeyStore.hasGeminiApiKey()) {
+            _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Error(
+                message = "Add Gemini API key in Settings to refine notes.",
+                code = com.example.engine.voicejournal.gemini.RefinementErrorCode.MissingApiKey
+            )
+            _refinementEvents.tryEmit(RefinementUiEvent.MissingApiKey)
+            return
+        }
+
+        if (dictationState.value !is DictationState.Idle) {
+            _refinementEvents.tryEmit(RefinementUiEvent.Blocked("Stop live dictation before refining."))
+            return
+        }
+
+        val vjState = voiceJournalState.value
+        if (vjState is com.example.engine.voicejournal.VoiceJournalState.Recording ||
+            vjState is com.example.engine.voicejournal.VoiceJournalState.Paused ||
+            vjState is com.example.engine.voicejournal.VoiceJournalState.Trimming ||
+            vjState is com.example.engine.voicejournal.VoiceJournalState.Transcribing
+        ) {
+            _refinementEvents.tryEmit(RefinementUiEvent.Blocked("Finish active voice journal before refining."))
+            return
+        }
+
+        val noteSnapshot = _currentNote.value ?: return
+        val currentTfv = _textFieldValue.value
+        if (currentTfv.text.isBlank()) {
+            _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Error(
+                message = "Note is empty.",
+                code = com.example.engine.voicejournal.gemini.RefinementErrorCode.EmptyNote
+            )
+            _refinementEvents.tryEmit(RefinementUiEvent.Blocked("Note is empty. Add text before refining."))
+            return
+        }
+
+        val preSnapshot = PreRefineSnapshot(
+            noteId = noteSnapshot.id,
+            originalText = currentTfv.text,
+            cursorPosition = currentTfv.selection.end.coerceIn(0, currentTfv.text.length),
+            timestamp = System.currentTimeMillis()
+        )
+        _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Refining()
+
+        refinementJob?.cancel()
+        refinementJob = viewModelScope.launch {
+            val result = vjApp.noteRefinementEngine.refine(preSnapshot.originalText)
+            result.onSuccess { refinement ->
+                val activeNote = _currentNote.value
+                if (activeNote == null || activeNote.id != preSnapshot.noteId) {
+                    _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Idle
+                    return@launch
+                }
+
+                // Store Undo snapshot immediately before replacing note text
+                _lastPreRefineSnapshot.value = preSnapshot
+                val refined = refinement.refinedText
+                val clampedCursor = preSnapshot.cursorPosition.coerceIn(0, refined.length)
+                updateTextFieldValue(
+                    TextFieldValue(text = refined, selection = TextRange(clampedCursor)),
+                    isUserTyping = true
+                )
+
+                val words = refined.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                val updatedNote = activeNote.copy(
+                    content = refined,
+                    wordCount = words,
+                    charCount = refined.length,
+                    statsStale = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+                withContext(Dispatchers.IO + NonCancellable) {
+                    noteRepository.update(updatedNote)
+                }
+                if (_currentNote.value?.id == updatedNote.id) {
+                    _currentNote.value = updatedNote
+                }
+
+                _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Success(
+                    originalCharCount = refinement.originalCharCount,
+                    refinedCharCount = refinement.refinedCharCount,
+                    modelUsed = refinement.modelUsed
+                )
+                _refinementEvents.emit(RefinementUiEvent.Refined(refinement.modelUsed))
+            }.onFailure { err ->
+                val refErr = err as? com.example.engine.voicejournal.gemini.NoteRefinementException
+                val code = refErr?.code ?: com.example.engine.voicejournal.gemini.RefinementErrorCode.ServerError
+                val message = refErr?.message ?: err.message ?: "Refinement failed."
+                if (code == com.example.engine.voicejournal.gemini.RefinementErrorCode.Cancelled ||
+                    err is CancellationException
+                ) {
+                    _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Idle
+                    _refinementEvents.tryEmit(RefinementUiEvent.Cancelled)
+                } else {
+                    _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Error(
+                        message = message,
+                        code = code
+                    )
+                    _refinementEvents.tryEmit(RefinementUiEvent.Failed(message))
+                }
+            }
+        }
+    }
+
+    fun undoLastRefinement() {
+        val snapshot = _lastPreRefineSnapshot.value ?: return
+        val activeNote = _currentNote.value ?: return
+        if (activeNote.id != snapshot.noteId) {
+            _lastPreRefineSnapshot.value = null
+            return
+        }
+
+        val clampedCursor = snapshot.cursorPosition.coerceIn(0, snapshot.originalText.length)
+        updateTextFieldValue(
+            TextFieldValue(text = snapshot.originalText, selection = TextRange(clampedCursor)),
+            isUserTyping = false
+        )
+
+        val words = snapshot.originalText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        val restoredNote = activeNote.copy(
+            content = snapshot.originalText,
+            wordCount = words,
+            charCount = snapshot.originalText.length,
+            statsStale = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO + NonCancellable) {
+            noteRepository.update(restoredNote)
+            withContext(Dispatchers.Main) {
+                if (_currentNote.value?.id == restoredNote.id) {
+                    _currentNote.value = restoredNote
+                }
+            }
+        }
+        _lastPreRefineSnapshot.value = null
+        _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Idle
+    }
+
+    fun cancelRefinement() {
+        vjApp.noteRefinementEngine.cancel()
+        refinementJob?.cancel()
+        refinementJob = null
+        _refinementState.value = com.example.engine.voicejournal.gemini.RefinementState.Idle
+    }
+
     override fun onCleared() {
         super.onCleared()
+        vjApp.noteRefinementEngine.cancel()
         flushAutoSave()
     }
 }

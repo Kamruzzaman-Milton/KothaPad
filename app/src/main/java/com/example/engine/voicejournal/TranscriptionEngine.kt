@@ -2,7 +2,7 @@ package com.example.engine.voicejournal
 
 /**
  * Unified contract implemented by all batch voice-journaling transcription engines
- * (on-device Sherpa Zipformer, on-device Qwen3-ASR, and cloud Gemini API).
+ * (on-device Sherpa Zipformer and cloud Gemini API).
  */
 interface TranscriptionEngine {
     val engineType: VoiceJournalEngineType

@@ -16,6 +16,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +62,10 @@ fun EditorTopBar(
     onClearNoteClick: () -> Unit,
     onDeleteNoteClick: () -> Unit,
     onHelpClick: () -> Unit,
+    showRefineButton: Boolean = false,
+    isRefining: Boolean = false,
+    isRefineReady: Boolean = false,
+    onRefineClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -155,6 +161,37 @@ fun EditorTopBar(
                             color = MaterialTheme.colorScheme.primary
                         )
                     )
+                }
+            }
+
+            // Compact AI Note Refinement button (visible when enabled in Settings)
+            if (showRefineButton && onRefineClick != null) {
+                IconButton(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onRefineClick()
+                    },
+                    enabled = !isRefining,
+                    modifier = Modifier.testTag("editor_refine_button")
+                ) {
+                    if (isRefining) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = "Refine note with Gemini",
+                            tint = if (isRefineReady) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 

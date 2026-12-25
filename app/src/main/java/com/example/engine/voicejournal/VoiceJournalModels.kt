@@ -19,13 +19,6 @@ enum class VoiceJournalEngineType(
         supportsAutoEnglishBengaliSwitch = false,
         description = "Bengali-focused offline neural model optimized for fast transcription."
     ),
-    QWEN3_ASR_BN(
-        displayName = "Qwen3-ASR BN",
-        badge = "Offline • Accurate",
-        shortPillLabel = "Qwen3",
-        supportsAutoEnglishBengaliSwitch = false,
-        description = "Bengali fine-tuned offline model optimized for higher accuracy."
-    ),
     GEMINI_API(
         displayName = "Gemini API",
         badge = "Cloud • Mixed BN/EN",

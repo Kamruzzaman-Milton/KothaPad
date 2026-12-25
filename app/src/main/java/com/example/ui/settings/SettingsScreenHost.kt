@@ -254,6 +254,7 @@ fun SettingsScreenHost(
         persistentNotificationEnabled = persistentNotificationEnabled,
         onPersistentNotificationEnabledChange = { viewModel.setPersistentNotificationEnabled(it) },
         voiceJournalSectionContent = { VoiceJournalSettingsHost(viewModel = viewModel) },
+        noteRefinementSectionContent = { NoteRefinementSettingsHost(viewModel = viewModel) },
         onBackClick = { viewModel.navigateTo("EDITOR") }
     )
 }
@@ -272,7 +273,6 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
     val autoRetryOffline by viewModel.vjAutoRetryOfflinePref.collectAsState()
     val pendingJobs by viewModel.pendingVoiceJournalJobs.collectAsState()
     val sherpaModelInfo by viewModel.sherpaModelInfo.collectAsState()
-    val qwenModelInfo by viewModel.qwenModelInfo.collectAsState()
     val modelImportProgress by viewModel.modelImportProgress.collectAsState()
 
     VoiceJournalSettingsSection(
@@ -288,7 +288,6 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
         autoRetryOffline = autoRetryOffline,
         pendingJobs = pendingJobs,
         sherpaModelInfo = sherpaModelInfo,
-        qwenModelInfo = qwenModelInfo,
         modelImportProgress = modelImportProgress,
         onSelectEngine = { viewModel.selectVoiceJournalEngine(it) },
         onSaveGeminiKey = { viewModel.saveGeminiApiKey(it) },
@@ -307,5 +306,27 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
         onRetryAllPendingJobs = { viewModel.retryAllPendingVoiceJournalJobs() },
         onClearFailedJobs = { viewModel.clearFailedVoiceJournalJobs() },
         onRefreshModels = { viewModel.refreshVoiceModels() }
+    )
+}
+
+@Composable
+private fun NoteRefinementSettingsHost(viewModel: EditorViewModel) {
+    val hasGeminiKey by viewModel.hasGeminiApiKey.collectAsState()
+    val refineEnabled by viewModel.refineEnabledPref.collectAsState()
+    val refineModelId by viewModel.refineGeminiModelPref.collectAsState()
+    val customPrompt by viewModel.refineCustomPromptPref.collectAsState()
+    val preserveMarkdown by viewModel.refinePreserveMarkdownPref.collectAsState()
+
+    NoteRefinementSettingsSection(
+        refineEnabled = refineEnabled,
+        hasGeminiKey = hasGeminiKey,
+        refineModelId = refineModelId,
+        customPrompt = customPrompt,
+        preserveMarkdown = preserveMarkdown,
+        onRefineEnabledChange = { viewModel.setRefineEnabled(it) },
+        onRefineModelIdChange = { viewModel.setRefineGeminiModel(it) },
+        onCustomPromptChange = { viewModel.setRefineCustomPrompt(it) },
+        onPreserveMarkdownChange = { viewModel.setRefinePreserveMarkdown(it) },
+        onResetPromptToDefault = { viewModel.resetRefinePromptToDefault() }
     )
 }

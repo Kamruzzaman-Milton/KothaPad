@@ -1,0 +1,3 @@
+# Place either:
+# - Style A: sherpa-onnx-*.aar (bundles native .so libs — do NOT also place .so files in src/main/jniLibs/arm64-v8a/), OR
+# - Style B: sherpa-onnx-*.jar (paired with libonnxruntime.so + libsherpa-onnx-jni.so in src/main/jniLibs/arm64-v8a/)

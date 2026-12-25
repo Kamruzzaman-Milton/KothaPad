@@ -1,6 +1,5 @@
 package com.example.ui.settings
 
-import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.text.format.Formatter
@@ -27,7 +26,6 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -68,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.voicejournal.EngineReadinessStatus
 import com.example.engine.voicejournal.InstalledModelInfo
 import com.example.engine.voicejournal.VoiceJournalEngineType
-import com.example.engine.voicejournal.qwen.Qwen3AsrBanglaEngine
 import com.example.engine.voicejournal.queue.PendingJobStatus
 import com.example.engine.voicejournal.queue.PendingTranscriptionJob
 import kotlinx.coroutines.launch
@@ -87,7 +84,6 @@ fun VoiceJournalSettingsSection(
     autoRetryOffline: Boolean,
     pendingJobs: List<PendingTranscriptionJob>,
     sherpaModelInfo: InstalledModelInfo?,
-    qwenModelInfo: InstalledModelInfo?,
     modelImportProgress: Map<VoiceJournalEngineType, Pair<Float, String>>,
     onSelectEngine: (VoiceJournalEngineType) -> Unit,
     onSaveGeminiKey: (String) -> Unit,
@@ -122,18 +118,7 @@ fun VoiceJournalSettingsSection(
 
     var modelToDelete by remember { mutableStateOf<VoiceJournalEngineType?>(null) }
 
-    val availableRamMb = remember(context, qwenModelInfo) {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val info = ActivityManager.MemoryInfo()
-        if (am != null) {
-            am.getMemoryInfo(info)
-            info.availMem / (1024L * 1024L)
-        } else {
-            0L
-        }
-    }
-
-    // SAF Pickers for Sherpa & Qwen3
+    // SAF Pickers for Zipformer BN
     val sherpaZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -146,20 +131,6 @@ fun VoiceJournalSettingsSection(
     ) { uri ->
         if (uri != null) {
             onImportModelTree(VoiceJournalEngineType.SHERPA_ZIPFORMER_BN, uri)
-        }
-    }
-    val qwenZipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onImportModelZip(VoiceJournalEngineType.QWEN3_ASR_BN, uri)
-        }
-    }
-    val qwenTreeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            onImportModelTree(VoiceJournalEngineType.QWEN3_ASR_BN, uri)
         }
     }
 
@@ -194,7 +165,6 @@ fun VoiceJournalSettingsSection(
                     VoiceJournalEngineType.entries.forEach { engineType ->
                         val icon = when (engineType) {
                             VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
-                            VoiceJournalEngineType.QWEN3_ASR_BN -> Icons.Default.Memory
                             VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
                         }
                         FilterChip(
@@ -368,15 +338,14 @@ fun VoiceJournalSettingsSection(
             }
         }
 
-        // 3. Offline Engine #1: Sherpa-ONNX Zipformer BN
+        // 3. Offline Engine: Sherpa-ONNX Zipformer BN
         OfflineModelCard(
             title = "Sherpa-ONNX Zipformer BN",
-            subtitle = "Offline • Fast Bengali transducer model",
+            subtitle = "Offline • Fast Bengali streaming transducer model",
             status = readinessMap[VoiceJournalEngineType.SHERPA_ZIPFORMER_BN]
                 ?: EngineReadinessStatus.MissingModel("Not installed"),
             modelInfo = sherpaModelInfo,
             importProgress = modelImportProgress[VoiceJournalEngineType.SHERPA_ZIPFORMER_BN],
-            extraAdvisory = null,
             context = context,
             testTagPrefix = "vj_sherpa",
             onImportZip = {
@@ -384,34 +353,6 @@ fun VoiceJournalSettingsSection(
             },
             onImportFolder = { sherpaTreeLauncher.launch(null) },
             onDeleteClick = { modelToDelete = VoiceJournalEngineType.SHERPA_ZIPFORMER_BN }
-        )
-
-        // 4. Offline Engine #2: Qwen3-ASR 0.6B Bangla
-        val recommendedRam = Qwen3AsrBanglaEngine.MIN_REQUIRED_RAM_MB
-        val ramAdvisory = if (availableRamMb > 0L) {
-            if (availableRamMb < recommendedRam) {
-                "Memory warning: ${availableRamMb} MB free (${recommendedRam} MB recommended)."
-            } else {
-                "Available RAM: ${availableRamMb} MB (meets ${recommendedRam} MB recommendation)."
-            }
-        } else {
-            null
-        }
-        OfflineModelCard(
-            title = "Qwen3-ASR 0.6B Bangla",
-            subtitle = "Offline • High-accuracy Bengali model",
-            status = readinessMap[VoiceJournalEngineType.QWEN3_ASR_BN]
-                ?: EngineReadinessStatus.MissingModel("Not installed"),
-            modelInfo = qwenModelInfo,
-            importProgress = modelImportProgress[VoiceJournalEngineType.QWEN3_ASR_BN],
-            extraAdvisory = ramAdvisory,
-            context = context,
-            testTagPrefix = "vj_qwen",
-            onImportZip = {
-                qwenZipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
-            },
-            onImportFolder = { qwenTreeLauncher.launch(null) },
-            onDeleteClick = { modelToDelete = VoiceJournalEngineType.QWEN3_ASR_BN }
         )
 
         // 5. Silence Trimming & Audio Controls
@@ -607,7 +548,6 @@ private fun OfflineModelCard(
     status: EngineReadinessStatus,
     modelInfo: InstalledModelInfo?,
     importProgress: Pair<Float, String>?,
-    extraAdvisory: String?,
     context: Context,
     testTagPrefix: String,
     onImportZip: () -> Unit,
@@ -652,17 +592,24 @@ private fun OfflineModelCard(
             }
 
             if (modelInfo != null) {
+                val installedSuffix = if (status is EngineReadinessStatus.MissingRuntime && modelInfo.isValid) {
+                    " (ready once runtime is added)"
+                } else {
+                    ""
+                }
                 Text(
-                    text = "Installed: $sizeText • ${modelInfo.filesSummary.ifBlank { "No files detected" }}",
+                    text = "Installed: $sizeText • ${modelInfo.filesSummary.ifBlank { "No files detected" }}$installedSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                modelInfo.validationError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                if (status !is EngineReadinessStatus.MissingRuntime) {
+                    modelInfo.validationError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
 
@@ -671,18 +618,6 @@ private fun OfflineModelCard(
                     text = status.reason,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            extraAdvisory?.let { advisory ->
-                Text(
-                    text = advisory,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (advisory.startsWith("Memory warning")) {
-                        Color(0xFFF57C00)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
                 )
             }
 
@@ -753,7 +688,7 @@ private fun ReadinessDotBadge(status: EngineReadinessStatus) {
         is EngineReadinessStatus.Ready -> "Ready" to Color(0xFF2E7D32)
         is EngineReadinessStatus.LowMemoryWarning -> "Low RAM" to Color(0xFFF9A825)
         is EngineReadinessStatus.MissingApiKey -> "No Key" to Color(0xFFD32F2F)
-        is EngineReadinessStatus.MissingModel -> "No Model" to Color(0xFFF57C00)
+        is EngineReadinessStatus.MissingModel -> "Model Missing" to Color(0xFFF57C00)
         is EngineReadinessStatus.MissingRuntime -> "No Runtime" to Color(0xFFD32F2F)
     }
 

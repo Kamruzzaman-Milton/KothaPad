@@ -15,8 +15,8 @@ import com.example.engine.voicejournal.VoiceJournalEngineType
 import com.example.engine.voicejournal.audio.VoiceJournalFileManager
 import com.example.engine.voicejournal.audio.VoiceJournalRecorder
 import com.example.engine.voicejournal.gemini.GeminiTranscriptionEngine
+import com.example.engine.voicejournal.gemini.NoteRefinementEngine
 import com.example.engine.voicejournal.queue.PendingTranscriptionQueue
-import com.example.engine.voicejournal.qwen.Qwen3AsrBanglaEngine
 import com.example.engine.voicejournal.sherpa.SherpaZipformerEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +49,12 @@ class KothaPadApp : Application() {
             fileManager = voiceJournalFileManager
         )
     }
+    val noteRefinementEngine by lazy {
+        NoteRefinementEngine(
+            secureKeyStore = secureKeyStore,
+            preferencesManager = preferencesManager
+        )
+    }
     val pendingTranscriptionQueue by lazy {
         PendingTranscriptionQueue(
             context = this,
@@ -64,9 +70,6 @@ class KothaPadApp : Application() {
             engineFactories = mapOf(
                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN to {
                     SherpaZipformerEngine(modelAssetManager)
-                },
-                VoiceJournalEngineType.QWEN3_ASR_BN to {
-                    Qwen3AsrBanglaEngine(this, modelAssetManager)
                 },
                 VoiceJournalEngineType.GEMINI_API to {
                     geminiTranscriptionEngine
@@ -104,6 +107,7 @@ class KothaPadApp : Application() {
         super.onCreate()
         speechSupervisor.restoreCrashSafetyMute()
         applicationScope.launch(Dispatchers.IO) {
+            modelAssetManager.cleanupLegacyModelDirs()
             voiceJournalFileManager.cleanupStaleCacheFiles(
                 maxAgeHours = VoiceJournalFileManager.DEFAULT_MAX_AGE_HOURS
             )

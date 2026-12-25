@@ -43,8 +43,6 @@ class VoiceJournalEngineRegistry(
                 }
                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN ->
                     EngineReadinessStatus.MissingModel("Zipformer BN offline model not installed yet.")
-                VoiceJournalEngineType.QWEN3_ASR_BN ->
-                    EngineReadinessStatus.MissingModel("Qwen3-ASR BN offline model not installed yet.")
             }
         }
     )
@@ -59,7 +57,11 @@ class VoiceJournalEngineRegistry(
             val savedName = runCatching {
                 preferencesManager.vjSelectedEngine.first()
             }.getOrNull()
-            _selectedEngineType.value = VoiceJournalEngineType.fromName(savedName)
+            val resolved = VoiceJournalEngineType.fromName(savedName)
+            if (savedName != null && savedName != resolved.name) {
+                runCatching { preferencesManager.setVjSelectedEngine(resolved.name) }
+            }
+            _selectedEngineType.value = resolved
             refreshReadiness()
         }
     }
@@ -187,7 +189,7 @@ class VoiceJournalEngineRegistry(
 
     /**
      * Default foundation engine implementation reporting accurate readiness status
-     * until concrete Sherpa, Qwen3-ASR, and Gemini API engines are registered.
+     * until concrete Sherpa Zipformer and Gemini API engines are registered.
      */
     private class DefaultUnavailableEngine(
         override val engineType: VoiceJournalEngineType,
@@ -211,11 +213,6 @@ class VoiceJournalEngineRegistry(
                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> {
                     EngineReadinessStatus.MissingModel(
                         "Zipformer BN offline model files are not installed yet."
-                    )
-                }
-                VoiceJournalEngineType.QWEN3_ASR_BN -> {
-                    EngineReadinessStatus.MissingModel(
-                        "Qwen3-ASR BN offline model files are not installed yet."
                     )
                 }
             }
@@ -257,9 +254,6 @@ class VoiceJournalEngineRegistry(
         ): Map<VoiceJournalEngineType, () -> TranscriptionEngine> = mapOf(
             VoiceJournalEngineType.SHERPA_ZIPFORMER_BN to {
                 DefaultUnavailableEngine(VoiceJournalEngineType.SHERPA_ZIPFORMER_BN, secureKeyStore)
-            },
-            VoiceJournalEngineType.QWEN3_ASR_BN to {
-                DefaultUnavailableEngine(VoiceJournalEngineType.QWEN3_ASR_BN, secureKeyStore)
             },
             VoiceJournalEngineType.GEMINI_API to {
                 DefaultUnavailableEngine(VoiceJournalEngineType.GEMINI_API, secureKeyStore)

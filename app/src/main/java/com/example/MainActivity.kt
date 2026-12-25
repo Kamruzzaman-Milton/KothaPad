@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
             val userWantsBuiltIn by viewModel.userWantsBuiltInKeyboard.collectAsState()
             val dictationState by viewModel.dictationState.collectAsState()
             val voiceJournalState by viewModel.voiceJournalState.collectAsState()
+            val refinementState by viewModel.refinementState.collectAsState()
             val showVoiceModelPicker by viewModel.showVoiceModelPicker.collectAsState()
             val onboardingCompleted by viewModel.onboardingCompletedPref.collectAsState()
             val isReadingMode by viewModel.isReadingMode.collectAsState()
@@ -167,6 +168,10 @@ class MainActivity : ComponentActivity() {
                         voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Trimming ||
                         voiceJournalState is com.example.engine.voicejournal.VoiceJournalState.Transcribing -> {
                         Toast.makeText(this@MainActivity, "Voice journal in progress. Pause, stop, or cancel first.", Toast.LENGTH_SHORT).show()
+                    }
+                    refinementState is com.example.engine.voicejournal.gemini.RefinementState.Refining -> {
+                        viewModel.cancelRefinement()
+                        Toast.makeText(this@MainActivity, "Refinement cancelled.", Toast.LENGTH_SHORT).show()
                     }
 
                     // Priority 7: Editing mode active -> Switch to Reading mode (primary workspace)

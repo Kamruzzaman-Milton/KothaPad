@@ -153,16 +153,17 @@ class GeminiTranscriptionEngine(
             coroutineContext.ensureActive()
 
             onProgress(0.55f, "Transcribing with Gemini…")
-            val responseJson = executeGenerateContent(
+            val responseJson = GeminiRestClient.executeGenerateContent(
                 modelId = modelId,
                 apiKey = apiKey,
                 requestBody = requestBody,
                 connectTimeoutMs = TRANSCRIBE_CONNECT_TIMEOUT_MS,
-                readTimeoutMs = TRANSCRIBE_READ_TIMEOUT_MS
+                readTimeoutMs = TRANSCRIBE_READ_TIMEOUT_MS,
+                onConnectionChanged = { activeConnection = it }
             )
 
             onProgress(0.90f, "Formatting transcript…")
-            val rawText = extractTranscriptText(responseJson).trim()
+            val rawText = GeminiRestClient.extractTextContent(responseJson).trim()
             val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
 
             Result.success(
@@ -261,14 +262,15 @@ class GeminiTranscriptionEngine(
         }.toString()
 
         try {
-            val responseJson = executeGenerateContent(
+            val responseJson = GeminiRestClient.executeGenerateContent(
                 modelId = modelId,
                 apiKey = apiKey,
                 requestBody = payload,
                 connectTimeoutMs = PING_CONNECT_TIMEOUT_MS,
-                readTimeoutMs = PING_READ_TIMEOUT_MS
+                readTimeoutMs = PING_READ_TIMEOUT_MS,
+                onConnectionChanged = { activeConnection = it }
             )
-            val reply = extractTranscriptText(responseJson).trim().ifEmpty { "OK" }
+            val reply = GeminiRestClient.extractTextContent(responseJson).trim().ifEmpty { "OK" }
             Result.success("Connected to $modelId ($reply)")
         } catch (ce: CancellationException) {
             throw ce
@@ -329,12 +331,43 @@ class GeminiTranscriptionEngine(
             .toString()
     }
 
-    private fun executeGenerateContent(
+    companion object {
+        private const val TAG = "GeminiTranscribeEngine"
+        const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
+
+        private const val MIME_AUDIO_MP4 = "audio/mp4"
+        private const val MIME_AUDIO_WAV = "audio/wav"
+
+        private const val TRANSCRIBE_CONNECT_TIMEOUT_MS = 20_000
+        private const val TRANSCRIBE_READ_TIMEOUT_MS = 120_000
+        private const val PING_CONNECT_TIMEOUT_MS = 10_000
+        private const val PING_READ_TIMEOUT_MS = 20_000
+
+        // Leave headroom for Base64 expansion (~33%) & JSON envelope under REST 20 MB limit
+        private const val MAX_INLINE_AUDIO_BYTES = 14L * 1024L * 1024L
+
+        const val STRICT_TRANSCRIPTION_PROMPT =
+            "Transcribe the following audio recording verbatim in the exact language(s) spoken. Preserve Bengali words in Bengali script and English words in English script (do NOT translate between Bengali and English, and handle code-switching naturally). Add accurate Bengali punctuation (। , ? !) and English punctuation where appropriate, and insert clean paragraph breaks for natural topic shifts. Do NOT summarize, explain, answer questions, add greetings, or include any commentary. Output ONLY the transcribed text."
+    }
+}
+
+/**
+ * Shared lightweight REST client helpers for Gemini `generateContent` calls,
+ * used by both [GeminiTranscriptionEngine] and [NoteRefinementEngine].
+ *
+ * Security invariant: API keys and request URLs are never logged or embedded in error messages.
+ */
+internal object GeminiRestClient {
+
+    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    fun executeGenerateContent(
         modelId: String,
         apiKey: String,
         requestBody: String,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        onConnectionChanged: (HttpURLConnection?) -> Unit
     ): JSONObject {
         val encodedModel = URLEncoder.encode(modelId, "UTF-8")
         val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
@@ -349,7 +382,7 @@ class GeminiTranscriptionEngine(
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "application/json")
         }
-        activeConnection = connection
+        onConnectionChanged(connection)
 
         try {
             BufferedWriter(OutputStreamWriter(connection.outputStream, StandardCharsets.UTF_8)).use { writer ->
@@ -372,13 +405,11 @@ class GeminiTranscriptionEngine(
             throw mapHttpError(code, safeErrorMessage)
         } finally {
             runCatching { connection.disconnect() }
-            if (activeConnection === connection) {
-                activeConnection = null
-            }
+            onConnectionChanged(null)
         }
     }
 
-    private fun mapHttpError(code: Int, detail: String?): GeminiApiException {
+    fun mapHttpError(code: Int, detail: String?): GeminiApiException {
         val suffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
         return when (code) {
             401, 403 -> GeminiApiException(
@@ -392,12 +423,12 @@ class GeminiTranscriptionEngine(
                 isRetryable = false
             )
             429 -> GeminiApiException(
-                message = "Gemini rate limit reached. Will retry automatically when available$suffix",
+                message = "Gemini rate limit reached. Please try again shortly$suffix",
                 httpCode = code,
                 isRetryable = true
             )
             in 500..504 -> GeminiApiException(
-                message = "Gemini service temporarily unavailable (HTTP $code). Will retry$suffix",
+                message = "Gemini service temporarily unavailable (HTTP $code)$suffix",
                 httpCode = code,
                 isRetryable = true
             )
@@ -414,7 +445,7 @@ class GeminiTranscriptionEngine(
         }
     }
 
-    private fun extractApiErrorMessage(bodyText: String): String? {
+    fun extractApiErrorMessage(bodyText: String): String? {
         if (bodyText.isBlank()) return null
         return runCatching {
             val json = JSONObject(bodyText)
@@ -422,14 +453,14 @@ class GeminiTranscriptionEngine(
         }.getOrNull()
     }
 
-    private fun sanitizeErrorMessage(raw: String?, apiKey: String): String? {
+    fun sanitizeErrorMessage(raw: String?, apiKey: String): String? {
         if (raw.isNullOrBlank()) return null
         var cleaned = raw.replace(apiKey, "[REDACTED]")
         cleaned = cleaned.replace(Regex("key=[^&\\s]+", RegexOption.IGNORE_CASE), "key=[REDACTED]")
         return cleaned.take(180)
     }
 
-    private fun extractTranscriptText(response: JSONObject): String {
+    fun extractTextContent(response: JSONObject): String {
         val errorObj = response.optJSONObject("error")
         if (errorObj != null) {
             val msg = errorObj.optString("message", "Unknown Gemini API error")
@@ -445,7 +476,7 @@ class GeminiTranscriptionEngine(
         val blockReason = promptFeedback?.optString("blockReason").orEmpty()
         if (blockReason.isNotBlank() && blockReason != "BLOCK_REASON_UNSPECIFIED") {
             throw GeminiApiException(
-                message = "Audio was blocked by Gemini safety policy ($blockReason).",
+                message = "Request was blocked by Gemini safety policy ($blockReason).",
                 isRetryable = false
             )
         }
@@ -453,7 +484,7 @@ class GeminiTranscriptionEngine(
         val candidates = response.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
             throw GeminiApiException(
-                message = "Gemini returned no transcription candidates.",
+                message = "Gemini returned no response candidates.",
                 isRetryable = false
             )
         }
@@ -483,25 +514,5 @@ class GeminiTranscriptionEngine(
         }
 
         return resultText
-    }
-
-    companion object {
-        private const val TAG = "GeminiTranscribeEngine"
-        private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-        const val DEFAULT_MODEL_ID = "gemini-2.5-flash"
-
-        private const val MIME_AUDIO_MP4 = "audio/mp4"
-        private const val MIME_AUDIO_WAV = "audio/wav"
-
-        private const val TRANSCRIBE_CONNECT_TIMEOUT_MS = 20_000
-        private const val TRANSCRIBE_READ_TIMEOUT_MS = 120_000
-        private const val PING_CONNECT_TIMEOUT_MS = 10_000
-        private const val PING_READ_TIMEOUT_MS = 20_000
-
-        // Leave headroom for Base64 expansion (~33%) & JSON envelope under REST 20 MB limit
-        private const val MAX_INLINE_AUDIO_BYTES = 14L * 1024L * 1024L
-
-        const val STRICT_TRANSCRIPTION_PROMPT =
-            "Transcribe the following audio recording verbatim in the exact language(s) spoken. Preserve Bengali words in Bengali script and English words in English script (do NOT translate between Bengali and English, and handle code-switching naturally). Add accurate Bengali punctuation (। , ? !) and English punctuation where appropriate, and insert clean paragraph breaks for natural topic shifts. Do NOT summarize, explain, answer questions, add greetings, or include any commentary. Output ONLY the transcribed text."
     }
 }

@@ -1,5 +1,6 @@
 package com.example.engine.voicejournal.sherpa
 
+import android.content.res.AssetManager
 import android.util.Log
 import com.example.engine.voicejournal.EngineReadinessStatus
 import com.example.engine.voicejournal.ModelAssetManager
@@ -9,8 +10,6 @@ import com.example.engine.voicejournal.TranscriptionInput
 import com.example.engine.voicejournal.TranscriptionResult
 import com.example.engine.voicejournal.VoiceJournalEngineType
 import com.example.engine.voicejournal.audio.SilenceTrimmer
-import com.example.engine.voicejournal.qwen.Qwen3AudioHelpers
-import com.example.engine.voicejournal.qwen.WavChunkReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -27,10 +26,9 @@ import kotlin.math.min
  * Streaming handle returned by [SherpaRuntimeBridge.createStream].
  */
 interface SherpaStreamHandle {
-    val isOnline: Boolean get() = false
     fun acceptWaveform(samples: FloatArray, sampleRate: Int)
     fun inputFinished()
-    fun decodeStep()
+    fun decodeReadyFrames()
     fun currentText(): String
     fun release()
 }
@@ -40,57 +38,102 @@ interface SherpaStreamHandle {
  * cleanly even before prebuilt `sherpa-onnx` binaries are added.
  */
 interface SherpaRuntimeBridge {
+    fun ensureLoaded(): Result<Unit>
     fun isRuntimeAvailable(): Boolean
+    fun lastDiagnosticMessage(): String?
     fun isLoaded(): Boolean
-    suspend fun initialize(modelFiles: SherpaModelFiles, numThreads: Int = 4): Result<Unit>
+    suspend fun initialize(modelFiles: SherpaModelFiles, numThreads: Int): Result<Unit>
     fun createStream(): Result<SherpaStreamHandle>
     fun release()
 }
 
 /**
- * Reflection-safe bridge over the official `com.k2fsa.sherpa.onnx` Android APIs
- * (`OfflineRecognizer` / `OfflineRecognizerConfig` / `OfflineModelConfig` /
- * `OfflineTransducerModelConfig` / `FeatureConfig` / `OfflineStream`).
+ * Reflection-safe bridge over the official `com.k2fsa.sherpa.onnx` streaming API:
+ * `OnlineRecognizer`, `OnlineRecognizerConfig`, `OnlineTransducerModelConfig`,
+ * `OnlineModelConfig`, `FeatureConfig`, and `OnlineStream`.
  *
- * Official placement instructions to enable offline Zipformer BN inference:
- * 1. Download the prebuilt Android `arm64-v8a` libraries from the official `k2-fsa/sherpa-onnx` releases.
- * 2. Place native libraries in:
- *    - `app/src/main/jniLibs/arm64-v8a/libonnxruntime.so`
- *    - `app/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so`
- * 3. Place the matching `sherpa-onnx-*.aar` or `sherpa-onnx-*.jar` (containing `com.k2fsa.sherpa.onnx.*`)
- *    in `app/libs/` and ensure Gradle includes `implementation(fileTree("libs") { include("*.jar", "*.aar") })`.
+ * Supports both official Android packaging styles:
+ * - Style A: Standalone `sherpa-onnx-*.aar` in `app/libs/` (bundles `.so` files inside the AAR).
+ * - Style B: `libonnxruntime.so` + `libsherpa-onnx-jni.so` in `app/src/main/jniLibs/arm64-v8a/`
+ *            paired with `sherpa-onnx-*.jar` in `app/libs/`.
  */
 class SherpaOnnxBridge : SherpaRuntimeBridge {
 
     private var recognizerInstance: Any? = null
     private var createStreamMethod: Method? = null
+    private var isReadyMethod: Method? = null
     private var decodeMethod: Method? = null
     private var getResultMethod: Method? = null
     private var releaseMethod: Method? = null
 
-    @Volatile
-    private var cachedAvailability: Boolean? = null
+    private val loadLock = Any()
 
     @Volatile
-    private var isOnlineMode: Boolean = false
+    private var loadResult: Result<Unit>? = null
 
-    override fun isRuntimeAvailable(): Boolean {
-        cachedAvailability?.let { return it }
-        val available = try {
-            // Verify JNI libraries can load (never throws past catch)
-            System.loadLibrary("onnxruntime")
-            System.loadLibrary("sherpa-onnx-jni")
-            hasClass(OFFLINE_RECOGNIZER_CLASS) || hasClass(ONLINE_RECOGNIZER_CLASS)
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        } catch (_: SecurityException) {
-            false
-        } catch (_: Throwable) {
-            false
+    @Volatile
+    private var lastDiagnostic: String? = null
+
+    override fun ensureLoaded(): Result<Unit> {
+        loadResult?.let { return it }
+        synchronized(loadLock) {
+            loadResult?.let { return it }
+            val result = performRuntimeLoad()
+            loadResult = result
+            lastDiagnostic = result.exceptionOrNull()?.message
+            return result
         }
-        cachedAvailability = available
-        return available
     }
+
+    private fun performRuntimeLoad(): Result<Unit> {
+        // 1. Verify Kotlin/Java API classes exist WITHOUT triggering static initializers yet
+        val requiredClasses = listOf(
+            ONLINE_RECOGNIZER_CLASS,
+            ONLINE_RECOGNIZER_CONFIG_CLASS,
+            ONLINE_TRANSDUCER_CONFIG_CLASS,
+            ONLINE_MODEL_CONFIG_CLASS,
+            FEATURE_CONFIG_CLASS,
+            ONLINE_STREAM_CLASS
+        )
+        val missingClasses = requiredClasses.filterNot { hasClass(it) }
+        if (missingClasses.isNotEmpty()) {
+            val shortNames = missingClasses.joinToString(", ") { it.substringAfterLast('.') }
+            val msg = "$MISSING_RUNTIME_SHORT_INSTRUCTION (Missing API classes: $shortNames)"
+            Log.w(TAG, msg)
+            return Result.failure(UnsatisfiedLinkError(msg))
+        }
+
+        // 2. Load libonnxruntime.so first; ignore if bundled inside sherpa-onnx-jni or already loaded by AAR
+        try {
+            System.loadLibrary("onnxruntime")
+        } catch (err: UnsatisfiedLinkError) {
+            Log.i(TAG, "libonnxruntime.so not loaded separately (may be bundled by AAR): ${err.message}")
+        } catch (err: SecurityException) {
+            Log.w(TAG, "SecurityException loading onnxruntime: ${err.message}")
+        }
+
+        // 3. Load libsherpa-onnx-jni.so (required for JNI bindings)
+        return try {
+            System.loadLibrary("sherpa-onnx-jni")
+            Result.success(Unit)
+        } catch (err: UnsatisfiedLinkError) {
+            val msg = "$MISSING_RUNTIME_SHORT_INSTRUCTION (${err.message ?: "libsherpa-onnx-jni.so not found"})"
+            Log.w(TAG, msg)
+            Result.failure(UnsatisfiedLinkError(msg))
+        } catch (err: SecurityException) {
+            val msg = "Blocked loading sherpa-onnx native library: ${err.message ?: "security policy"}."
+            Log.w(TAG, msg)
+            Result.failure(err)
+        } catch (t: Throwable) {
+            val msg = "Failed to initialize sherpa-onnx runtime: ${t.message ?: t.javaClass.simpleName}."
+            Log.w(TAG, msg)
+            Result.failure(t)
+        }
+    }
+
+    override fun isRuntimeAvailable(): Boolean = ensureLoaded().isSuccess
+
+    override fun lastDiagnosticMessage(): String? = lastDiagnostic
 
     override fun isLoaded(): Boolean = recognizerInstance != null
 
@@ -98,23 +141,21 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         modelFiles: SherpaModelFiles,
         numThreads: Int
     ): Result<Unit> = withContext(Dispatchers.Default) {
-        if (!isRuntimeAvailable()) {
+        val loaded = ensureLoaded()
+        if (loaded.isFailure) {
             return@withContext Result.failure(
-                UnsatisfiedLinkError(MISSING_RUNTIME_MESSAGE)
+                loaded.exceptionOrNull() ?: UnsatisfiedLinkError(MISSING_RUNTIME_SHORT_INSTRUCTION)
             )
         }
 
         release()
 
+        val clampedThreads = numThreads.coerceIn(1, MAX_THREADS)
         runCatching {
-            if (hasClass(OFFLINE_RECOGNIZER_CLASS)) {
-                initializeOfflineRecognizer(modelFiles, numThreads)
-            } else {
-                initializeOnlineRecognizer(modelFiles, numThreads)
-            }
+            initializeOnlineRecognizer(modelFiles, clampedThreads)
             Unit
         }.onFailure { err ->
-            Log.e(TAG, "Failed to initialize sherpa-onnx recognizer", err)
+            Log.e(TAG, "Failed to initialize sherpa-onnx OnlineRecognizer", err)
             release()
         }
     }
@@ -123,17 +164,17 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         val recognizer = recognizerInstance
             ?: return Result.failure(IllegalStateException("sherpa-onnx recognizer is not initialized."))
         val streamMethod = createStreamMethod
-            ?: return Result.failure(IllegalStateException("sherpa-onnx createStream method missing."))
+            ?: return Result.failure(IllegalStateException("sherpa-onnx createStream() method missing."))
 
         return runCatching {
             val stream = streamMethod.invoke(recognizer)
-                ?: throw IllegalStateException("sherpa-onnx returned null stream.")
-            ReflectiveSherpaStreamHandle(
+                ?: throw IllegalStateException("sherpa-onnx returned null OnlineStream.")
+            ReflectiveOnlineStreamHandle(
                 stream = stream,
                 recognizer = recognizer,
+                isReadyMethod = isReadyMethod,
                 decodeMethod = decodeMethod,
-                getResultMethod = getResultMethod,
-                isOnline = isOnlineMode
+                getResultMethod = getResultMethod
             )
         }
     }
@@ -142,6 +183,7 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         val rec = recognizerInstance
         recognizerInstance = null
         createStreamMethod = null
+        isReadyMethod = null
         decodeMethod = null
         getResultMethod = null
         if (rec != null) {
@@ -150,45 +192,56 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         releaseMethod = null
     }
 
-    private fun initializeOfflineRecognizer(modelFiles: SherpaModelFiles, numThreads: Int) {
-        val transducerCls = Class.forName(OFFLINE_TRANSDUCER_CONFIG_CLASS)
-        val transducerCfg = transducerCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "encoder", modelFiles.encoder.absolutePath)
-            setProperty(this, "decoder", modelFiles.decoder.absolutePath)
-            setProperty(this, "joiner", modelFiles.joiner.absolutePath)
+    private fun initializeOnlineRecognizer(modelFiles: SherpaModelFiles, numThreads: Int) {
+        val transducerCls = Class.forName(ONLINE_TRANSDUCER_CONFIG_CLASS)
+        val transducerCfg = instantiateConfig(transducerCls).apply {
+            setProperty(this, "encoder", modelFiles.encoder.absolutePath, required = true)
+            setProperty(this, "decoder", modelFiles.decoder.absolutePath, required = true)
+            setProperty(this, "joiner", modelFiles.joiner.absolutePath, required = true)
         }
 
-        val modelCls = Class.forName(OFFLINE_MODEL_CONFIG_CLASS)
-        val modelCfg = modelCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "transducer", transducerCfg)
-            setProperty(this, "tokens", modelFiles.tokens.absolutePath)
-            setProperty(this, "numThreads", numThreads)
-            setProperty(this, "provider", "cpu")
-            setProperty(this, "debug", false)
+        val modelCls = Class.forName(ONLINE_MODEL_CONFIG_CLASS)
+        val modelCfg = instantiateConfig(modelCls).apply {
+            setProperty(this, "transducer", transducerCfg, required = true)
+            setProperty(this, "tokens", modelFiles.tokens.absolutePath, required = true)
+            setProperty(this, "numThreads", numThreads, required = true)
+            setProperty(this, "provider", "cpu", required = true)
+            setProperty(this, "debug", false, required = false)
+            // Zipformer2 Bengali streaming model configuration (safe fallback if omitted in older API builds)
+            setProperty(this, "modelType", MODEL_TYPE_ZIPFORMER2, required = false)
+        }
+
+        if (modelFiles.bpeModel != null) {
+            Log.i(TAG, "Detected optional bpe.model at ${modelFiles.bpeModel.name}")
         }
 
         val featCls = Class.forName(FEATURE_CONFIG_CLASS)
-        val featCfg = featCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "sampleRate", SAMPLE_RATE_HZ)
-            setProperty(this, "featureDim", FEATURE_DIM)
+        val featCfg = instantiateConfig(featCls).apply {
+            setProperty(this, "sampleRate", SAMPLE_RATE_HZ, required = true)
+            setProperty(this, "featureDim", FEATURE_DIM, required = true)
         }
 
-        val configCls = Class.forName(OFFLINE_RECOGNIZER_CONFIG_CLASS)
-        val config = configCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "featConfig", featCfg)
-            setProperty(this, "modelConfig", modelCfg)
-            setProperty(this, "decodingMethod", "greedy_search")
+        val configCls = Class.forName(ONLINE_RECOGNIZER_CONFIG_CLASS)
+        val config = instantiateConfig(configCls).apply {
+            setProperty(this, "featConfig", featCfg, required = true)
+            setProperty(this, "modelConfig", modelCfg, required = true)
+            setProperty(this, "decodingMethod", DECODING_METHOD_GREEDY, required = true)
+            // Keep endpointing disabled during batch WAV decoding so the entire recording decodes as one utterance
+            setProperty(this, "enableEndpoint", false, required = false)
         }
 
-        val recCls = Class.forName(OFFLINE_RECOGNIZER_CLASS)
-        val recognizer = recCls.getConstructor(
-            android.content.res.AssetManager::class.java,
-            configCls
-        ).newInstance(null, config)
+        val recCls = Class.forName(ONLINE_RECOGNIZER_CLASS)
+        val recognizer = try {
+            recCls.getConstructor(AssetManager::class.java, configCls).newInstance(null, config)
+        } catch (_: NoSuchMethodException) {
+            recCls.getConstructor(configCls).newInstance(config)
+        }
 
         recognizerInstance = recognizer
-        isOnlineMode = false
         createStreamMethod = recCls.getMethod("createStream")
+        isReadyMethod = recCls.methods.firstOrNull {
+            it.name == "isReady" && it.parameterTypes.size == 1
+        }
         decodeMethod = recCls.methods.firstOrNull {
             it.name == "decode" && it.parameterTypes.size == 1
         }
@@ -200,54 +253,8 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         }
     }
 
-    private fun initializeOnlineRecognizer(modelFiles: SherpaModelFiles, numThreads: Int) {
-        val transducerCls = Class.forName(ONLINE_TRANSDUCER_CONFIG_CLASS)
-        val transducerCfg = transducerCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "encoder", modelFiles.encoder.absolutePath)
-            setProperty(this, "decoder", modelFiles.decoder.absolutePath)
-            setProperty(this, "joiner", modelFiles.joiner.absolutePath)
-        }
-
-        val modelCls = Class.forName(ONLINE_MODEL_CONFIG_CLASS)
-        val modelCfg = modelCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "transducer", transducerCfg)
-            setProperty(this, "tokens", modelFiles.tokens.absolutePath)
-            setProperty(this, "numThreads", numThreads)
-            setProperty(this, "provider", "cpu")
-            setProperty(this, "debug", false)
-        }
-
-        val featCls = Class.forName(FEATURE_CONFIG_CLASS)
-        val featCfg = featCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "sampleRate", SAMPLE_RATE_HZ)
-            setProperty(this, "featureDim", FEATURE_DIM)
-        }
-
-        val configCls = Class.forName(ONLINE_RECOGNIZER_CONFIG_CLASS)
-        val config = configCls.getDeclaredConstructor().newInstance().apply {
-            setProperty(this, "featConfig", featCfg)
-            setProperty(this, "modelConfig", modelCfg)
-            setProperty(this, "decodingMethod", "greedy_search")
-        }
-
-        val recCls = Class.forName(ONLINE_RECOGNIZER_CLASS)
-        val recognizer = recCls.getConstructor(
-            android.content.res.AssetManager::class.java,
-            configCls
-        ).newInstance(null, config)
-
-        recognizerInstance = recognizer
-        isOnlineMode = true
-        createStreamMethod = recCls.getMethod("createStream")
-        decodeMethod = recCls.methods.firstOrNull {
-            it.name == "decode" && it.parameterTypes.size == 1
-        }
-        getResultMethod = recCls.methods.firstOrNull {
-            it.name == "getResult" && it.parameterTypes.size == 1
-        }
-        releaseMethod = recCls.methods.firstOrNull {
-            it.name == "release" && it.parameterTypes.isEmpty()
-        }
+    private fun instantiateConfig(cls: Class<*>): Any {
+        return cls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
     }
 
     private fun hasClass(name: String): Boolean {
@@ -259,7 +266,7 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         }
     }
 
-    private fun setProperty(target: Any, name: String, value: Any) {
+    private fun setProperty(target: Any, name: String, value: Any, required: Boolean) {
         val setterName = "set" + name.replaceFirstChar { it.uppercaseChar() }
         val setter = target.javaClass.methods.firstOrNull {
             it.name == setterName && it.parameterTypes.size == 1
@@ -268,17 +275,28 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
             setter.invoke(target, value)
             return
         }
-        val field = target.javaClass.getDeclaredField(name)
-        field.isAccessible = true
-        field.set(target, value)
+        try {
+            val field = target.javaClass.getDeclaredField(name)
+            field.isAccessible = true
+            field.set(target, value)
+        } catch (e: NoSuchFieldException) {
+            if (required) {
+                throw IllegalStateException(
+                    "Required sherpa-onnx field '$name' missing on ${target.javaClass.simpleName}.",
+                    e
+                )
+            } else {
+                Log.d(TAG, "Optional sherpa-onnx property '$name' not present on ${target.javaClass.simpleName}")
+            }
+        }
     }
 
-    private class ReflectiveSherpaStreamHandle(
+    private class ReflectiveOnlineStreamHandle(
         private val stream: Any,
         private val recognizer: Any,
+        private val isReadyMethod: Method?,
         private val decodeMethod: Method?,
-        private val getResultMethod: Method?,
-        override val isOnline: Boolean
+        private val getResultMethod: Method?
     ) : SherpaStreamHandle {
 
         private val acceptWaveformMethod: Method? = stream.javaClass.methods.firstOrNull {
@@ -290,25 +308,26 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         private val releaseMethod: Method? = stream.javaClass.methods.firstOrNull {
             it.name == "release" && it.parameterTypes.isEmpty()
         }
-        private val isReadyMethod: Method? = recognizer.javaClass.methods.firstOrNull {
-            it.name == "isReady" && it.parameterTypes.size == 1
-        }
 
         override fun acceptWaveform(samples: FloatArray, sampleRate: Int) {
             acceptWaveformMethod?.invoke(stream, samples, sampleRate)
+                ?: throw IllegalStateException("OnlineStream.acceptWaveform() method missing.")
         }
 
         override fun inputFinished() {
             inputFinishedMethod?.invoke(stream)
+                ?: throw IllegalStateException("OnlineStream.inputFinished() method missing.")
         }
 
-        override fun decodeStep() {
-            if (isOnline && isReadyMethod != null) {
-                while (isReadyMethod.invoke(recognizer, stream) == true) {
-                    decodeMethod?.invoke(recognizer, stream)
+        override fun decodeReadyFrames() {
+            val ready = isReadyMethod
+            val decode = decodeMethod ?: return
+            if (ready != null) {
+                while (ready.invoke(recognizer, stream) == true) {
+                    decode.invoke(recognizer, stream)
                 }
             } else {
-                decodeMethod?.invoke(recognizer, stream)
+                decode.invoke(recognizer, stream)
             }
         }
 
@@ -338,36 +357,35 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         private const val TAG = "SherpaOnnxBridge"
         const val SAMPLE_RATE_HZ = 16_000
         const val FEATURE_DIM = 80
+        const val MAX_THREADS = 4
+        const val MODEL_TYPE_ZIPFORMER2 = "zipformer2"
+        const val DECODING_METHOD_GREEDY = "greedy_search"
 
         private const val FEATURE_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.FeatureConfig"
-        private const val OFFLINE_RECOGNIZER_CLASS = "com.k2fsa.sherpa.onnx.OfflineRecognizer"
-        private const val OFFLINE_RECOGNIZER_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OfflineRecognizerConfig"
-        private const val OFFLINE_MODEL_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OfflineModelConfig"
-        private const val OFFLINE_TRANSDUCER_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig"
-
         private const val ONLINE_RECOGNIZER_CLASS = "com.k2fsa.sherpa.onnx.OnlineRecognizer"
         private const val ONLINE_RECOGNIZER_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OnlineRecognizerConfig"
         private const val ONLINE_MODEL_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OnlineModelConfig"
         private const val ONLINE_TRANSDUCER_CONFIG_CLASS = "com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig"
+        private const val ONLINE_STREAM_CLASS = "com.k2fsa.sherpa.onnx.OnlineStream"
 
-        const val MISSING_RUNTIME_MESSAGE =
-            "sherpa-onnx runtime is not installed in this APK. Place libonnxruntime.so and " +
-                "libsherpa-onnx-jni.so inside app/src/main/jniLibs/arm64-v8a/ and the matching " +
-                "sherpa-onnx JAR/AAR inside app/libs/."
+        const val MISSING_RUNTIME_SHORT_INSTRUCTION =
+            "Add the sherpa-onnx AAR to app/libs/ (or JAR + arm64-v8a .so libs to app/src/main/jniLibs/arm64-v8a/) and rebuild."
     }
 }
 
 /**
- * Offline Engine #1: **sherpa-onnx Bengali Zipformer** (fast, lightweight, 100% offline).
+ * Offline Batch Engine: **sherpa-onnx Streaming Zipformer2 Bengali** (fast, lightweight, 100% offline).
  *
- * Streams trimmed 16 kHz mono 16-bit WAV audio from disk in 0.75 s chunks (12,000 samples),
- * appends 0.8 s of trailing silence padding before `inputFinished()` so final Bengali words
- * are never clipped, and supports responsive cooperative cancellation between chunks.
+ * Streams trimmed 16 kHz mono 16-bit PCM WAV audio sequentially in 0.5 s (8,000-sample) chunks,
+ * drains ready frames incrementally via `OnlineRecognizer.isReady()` + `decode()`, appends 0.8 s
+ * (12,800 samples) of trailing silence before `inputFinished()` so final Bengali words are never
+ * clipped, and keeps the heavy `OnlineRecognizer` cached across recordings until `release()` or
+ * engine switch.
  */
 class SherpaZipformerEngine(
     private val modelAssetManager: ModelAssetManager,
     private val bridge: SherpaRuntimeBridge = SherpaOnnxBridge(),
-    private val numThreads: Int = DEFAULT_NUM_THREADS
+    private val numThreads: Int = defaultThreadCount()
 ) : TranscriptionEngine {
 
     override val engineType: VoiceJournalEngineType = VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
@@ -387,15 +405,20 @@ class SherpaZipformerEngine(
     }
 
     override suspend fun checkReadiness(): EngineReadinessStatus {
-        if (!bridge.isRuntimeAvailable()) {
-            return EngineReadinessStatus.MissingRuntime(SherpaOnnxBridge.MISSING_RUNTIME_MESSAGE)
+        val loadResult = bridge.ensureLoaded()
+        if (loadResult.isFailure) {
+            return EngineReadinessStatus.MissingRuntime(
+                bridge.lastDiagnosticMessage()
+                    ?: loadResult.exceptionOrNull()?.message
+                    ?: SherpaOnnxBridge.MISSING_RUNTIME_SHORT_INSTRUCTION
+            )
         }
 
         val info = modelAssetManager.inspectModel(engineType)
         if (!info.isValid) {
             return EngineReadinessStatus.MissingModel(
                 info.validationError
-                    ?: "Import Zipformer BN model files (*encoder*.onnx, *decoder*.onnx, *joiner*.onnx, tokens.txt)."
+                    ?: "Import Zipformer BN model ZIP (*encoder*.onnx, *decoder*.onnx, *joiner*.onnx, tokens.txt)."
             )
         }
 
@@ -409,8 +432,7 @@ class SherpaZipformerEngine(
         isCancelled = false
         val startTimeMs = System.currentTimeMillis()
 
-        val readiness = checkReadiness()
-        when (readiness) {
+        when (val readiness = checkReadiness()) {
             is EngineReadinessStatus.MissingRuntime ->
                 return@withContext Result.failure(IllegalStateException(readiness.reason))
             is EngineReadinessStatus.MissingModel ->
@@ -429,6 +451,7 @@ class SherpaZipformerEngine(
         val modelFiles = modelAssetManager.resolveSherpaModelFiles()
             .getOrElse { return@withContext Result.failure(it) }
 
+        // Dynamically parses RIFF/WAVE header (skips extra metadata chunks like LIST/INFO cleanly)
         val wavInfo = SilenceTrimmer.inspectAudioFile(input.audioFile)
         if (wavInfo.channels != SilenceTrimmer.CHANNELS_MONO ||
             wavInfo.bitsPerSample != SilenceTrimmer.BITS_PER_SAMPLE_16 ||
@@ -439,13 +462,15 @@ class SherpaZipformerEngine(
             )
         }
 
+        val clampedThreads = numThreads.coerceIn(1, SherpaOnnxBridge.MAX_THREADS)
+
         engineMutex.withLock {
             var streamHandle: SherpaStreamHandle? = null
             try {
-                val fingerprint = buildFingerprint(modelFiles)
+                val fingerprint = buildFingerprint(modelFiles, clampedThreads)
                 if (!bridge.isLoaded() || loadedModelFingerprint != fingerprint) {
                     onProgress(0.02f, "Loading Zipformer BN model…")
-                    bridge.initialize(modelFiles, numThreads).getOrElse { err ->
+                    bridge.initialize(modelFiles, clampedThreads).getOrElse { err ->
                         return@withLock Result.failure(err)
                     }
                     loadedModelFingerprint = fingerprint
@@ -455,7 +480,7 @@ class SherpaZipformerEngine(
                     return@withLock Result.failure(err)
                 }
 
-                // 0.75 s chunking at 16 kHz = 12,000 samples (24,000 bytes)
+                // 0.5 s chunking at 16 kHz = 8,000 samples (16,000 bytes)
                 val chunkSamples = ((wavInfo.sampleRateHz * CHUNK_DURATION_MS) / 1000L).toInt()
                     .coerceIn(MIN_CHUNK_SAMPLES, MAX_CHUNK_SAMPLES)
                 val chunkBytes = chunkSamples * 2
@@ -464,7 +489,7 @@ class SherpaZipformerEngine(
                 val totalBytes = wavInfo.dataSizeBytes
                 var bytesReadTotal = 0L
 
-                onProgress(0.05f, "Transcribing with Zipformer BN…")
+                onProgress(0.05f, DECODING_STATUS_MESSAGE)
 
                 BufferedInputStream(FileInputStream(input.audioFile), 32 * 1024).use { bis ->
                     skipFully(bis, wavInfo.dataOffsetBytes)
@@ -480,16 +505,14 @@ class SherpaZipformerEngine(
                         val alignedRead = read - (read % 2)
                         if (alignedRead <= 0) break
 
-                        val floatChunk = WavChunkReader.pcm16LeToFloatArray(byteBuffer, alignedRead)
+                        val floatChunk = pcm16LeToFloatArray(byteBuffer, alignedRead)
                         streamHandle.acceptWaveform(floatChunk, wavInfo.sampleRateHz)
-                        if (streamHandle.isOnline) {
-                            streamHandle.decodeStep()
-                        }
+                        streamHandle.decodeReadyFrames()
                         bytesReadTotal += read
 
                         val progress = (0.05f + (bytesReadTotal.toFloat() / totalBytes.toFloat()) * 0.85f)
                             .coerceIn(0.05f, 0.90f)
-                        onProgress(progress, "Transcribing with Zipformer BN…")
+                        onProgress(progress, DECODING_STATUS_MESSAGE)
                     }
                 }
 
@@ -498,15 +521,15 @@ class SherpaZipformerEngine(
                     throw CancellationException("Zipformer BN transcription cancelled.")
                 }
 
-                // Trailing silence padding (~0.8 s) prevents clipping final Bengali words
+                // Tail flush: append 0.8 s zero-padding (12,800 samples at 16 kHz) so final words never clip
                 val tailSilenceSamples = FloatArray((wavInfo.sampleRateHz * TRAILING_SILENCE_SEC).toInt())
                 streamHandle.acceptWaveform(tailSilenceSamples, wavInfo.sampleRateHz)
                 streamHandle.inputFinished()
 
-                onProgress(0.94f, "Finalizing Bengali transcript…")
-                streamHandle.decodeStep()
+                onProgress(0.94f, DECODING_STATUS_MESSAGE)
+                streamHandle.decodeReadyFrames()
 
-                val rawText = Qwen3AudioHelpers.cleanBengaliTranscript(streamHandle.currentText())
+                val rawText = cleanBengaliTranscript(streamHandle.currentText())
                 val processingDurationMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
 
                 onProgress(1f, "Transcription complete.")
@@ -552,11 +575,38 @@ class SherpaZipformerEngine(
         }
     }
 
-    private fun buildFingerprint(files: SherpaModelFiles): String {
+    private fun buildFingerprint(files: SherpaModelFiles, threads: Int): String {
+        val bpePart = files.bpeModel?.let { "${it.absolutePath}:${it.length()}" }.orEmpty()
         return "${files.encoder.absolutePath}:${files.encoder.length()}|" +
             "${files.decoder.absolutePath}:${files.decoder.length()}|" +
             "${files.joiner.absolutePath}:${files.joiner.length()}|" +
-            "${files.tokens.absolutePath}:${files.tokens.length()}"
+            "${files.tokens.absolutePath}:${files.tokens.length()}|" +
+            "$bpePart|t=$threads"
+    }
+
+    private fun pcm16LeToFloatArray(bytes: ByteArray, length: Int): FloatArray {
+        val sampleCount = length / 2
+        val out = FloatArray(sampleCount)
+        var i = 0
+        var byteIdx = 0
+        while (i < sampleCount) {
+            val lo = bytes[byteIdx].toInt() and 0xFF
+            val hi = bytes[byteIdx + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort()
+            out[i] = sample / 32768.0f
+            i++
+            byteIdx += 2
+        }
+        return out
+    }
+
+    private fun cleanBengaliTranscript(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.lines()
+            .map { line -> line.replace(MULTI_SPACE_REGEX, " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .trim()
     }
 
     private fun skipFully(stream: BufferedInputStream, bytesToSkip: Long) {
@@ -584,10 +634,15 @@ class SherpaZipformerEngine(
 
     companion object {
         private const val TAG = "SherpaZipformerEngine"
-        const val DEFAULT_NUM_THREADS = 4
-        private const val CHUNK_DURATION_MS = 750L
-        private const val MIN_CHUNK_SAMPLES = 8_000
+        private const val DECODING_STATUS_MESSAGE = "Decoding with Zipformer BN…"
+        private const val CHUNK_DURATION_MS = 500L
+        private const val MIN_CHUNK_SAMPLES = 4_000
         private const val MAX_CHUNK_SAMPLES = 16_000
         private const val TRAILING_SILENCE_SEC = 0.8f
+        private val MULTI_SPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")
+
+        fun defaultThreadCount(): Int {
+            return Runtime.getRuntime().availableProcessors().coerceIn(1, SherpaOnnxBridge.MAX_THREADS)
+        }
     }
 }

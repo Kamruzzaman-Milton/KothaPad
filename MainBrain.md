@@ -445,6 +445,10 @@
               voiceJournalState is VoiceJournalState.Transcribing -> {
               Toast.makeText(this, "Voice journal in progress. Pause, stop, or cancel first.", Toast.LENGTH_SHORT).show()
           }
+          refinementState is RefinementState.Refining -> {
+              viewModel.cancelRefinement()
+              Toast.makeText(this, "Refinement cancelled.", Toast.LENGTH_SHORT).show()
+          }
           
           // Priority 5: Editing mode active -> Switch to Reading Mode
           !isReadingMode -> viewModel.setReadingMode(true)
@@ -472,24 +476,22 @@
 ## 15. Batch Voice-Journaling Subsystem (Standalone)
 - **Coexistence Invariant**: Lives under `com.example.engine.voicejournal` and `com.example.engine.voicejournal.audio` alongside `SpeechSupervisor` without modifying live `SpeechRecognizer` dictation flows or existing `EditorScreen` UI.
 - **Engine Contract & Registry (`VoiceJournalModels.kt`, `TranscriptionEngine.kt`, `VoiceJournalEngineRegistry.kt`)**:
-  - `VoiceJournalEngineType`: `SHERPA_ZIPFORMER_BN` ("Zipformer BN", Offline • Fast, pill "Zipformer", Bengali-focused), `QWEN3_ASR_BN` ("Qwen3-ASR BN", Offline • Accurate, pill "Qwen3", Bengali fine-tuned), `GEMINI_API` ("Gemini API", Cloud • Mixed BN/EN, pill "Gemini", BN/EN code-switching).
+  - `VoiceJournalEngineType`: `SHERPA_ZIPFORMER_BN` ("Zipformer BN", Offline • Fast, pill "Zipformer", Bengali-focused), `GEMINI_API` ("Gemini API", Cloud • Mixed BN/EN, pill "Gemini", BN/EN code-switching). Stored legacy `"QWEN3_ASR_BN"` values in `KEY_VJ_SELECTED_ENGINE` gracefully migrate back to `SHERPA_ZIPFORMER_BN` via `VoiceJournalEngineType.fromName(...)`, `PreferencesManager.vjSelectedEngine`, and `VoiceJournalEngineRegistry.init`.
   - `EngineReadinessStatus`: `Ready`, `MissingModel`, `MissingApiKey`, `MissingRuntime`, `LowMemoryWarning`.
   - `VoiceJournalState`: `Idle`, `Recording`, `Paused`, `Trimming`, `Transcribing`, `QueuedOffline`, `Error`.
   - `TranscriptionInput` / `TranscriptionResult` and `TranscriptionEngine` (`checkReadiness`, `transcribe`, `cancel`, `release`).
-  - `VoiceJournalEngineRegistry`: holds lazy engine instances, exposes `selectedEngineType` and `readinessMap: StateFlow<Map<VoiceJournalEngineType, EngineReadinessStatus>>`, unloads inactive engine weights on switch and `onTrimMemory` without destroying active recording buffers or lightweight wrapper instances. All three engines (`SHERPA_ZIPFORMER_BN`, `QWEN3_ASR_BN`, `GEMINI_API`) are registered in `KothaPadApp.kt`.
+  - `VoiceJournalEngineRegistry`: holds lazy engine instances, exposes `selectedEngineType` and `readinessMap: StateFlow<Map<VoiceJournalEngineType, EngineReadinessStatus>>`, unloads inactive engine weights on switch and `onTrimMemory` without destroying active recording buffers or lightweight wrapper instances. Both engines (`SHERPA_ZIPFORMER_BN`, `GEMINI_API`) are registered in `KothaPadApp.kt`.
 - **Shared SAF Model Asset Manager (`ModelAssetManager.kt`)**:
-  - Manages `context.filesDir/voice_models/` (`sherpa_zipformer_bn/`, `qwen3_asr_bn/`).
+  - Manages `context.filesDir/voice_models/` (`sherpa_zipformer_bn/`); `cleanupLegacyModelDirs()` safely deletes any leftover `qwen3_asr_bn/` (and `.tmp`/`.bak`) folders on startup and inside `deleteModel()`.
   - Imports via SAF ZIP (`ACTION_OPEN_DOCUMENT`) or folder tree (`ACTION_OPEN_DOCUMENT_TREE`) on `Dispatchers.IO` with progress callbacks, strict Zip Slip canonical-path checks, atomic `.tmp` staging, pre-swap validation, and `.bak` rollback safety.
-  - Auto-validates Zipformer (`*encoder*.onnx` preferring `*int8*.onnx`, `*decoder*.onnx`, `*joiner*.onnx`, `tokens.txt` up to depth 2) and Qwen3-ASR weights (`*.onnx`, `*.gguf`, `*.bin`, `*.safetensors`, `*.litertlm`, `*.tflite` + metadata/tokenizer detection, format reporting, zero-byte corruption guard).
+  - Auto-validates streaming Zipformer2 Bengali model packages (`*encoder*.onnx` preferring `*int8*.onnx`, `*decoder*.onnx`, `*joiner*.onnx`, `tokens.txt`, optional `bpe.model` up to depth 2; skips `test_wavs/`, `README.md`, and macOS metadata).
   - Exposes `deleteModel()` (invoking registered engine release hooks first) and `getStorageSummary()` / `getModelStorageBytes()`.
-- **Offline Engine #1 — `sherpa-onnx` Zipformer BN (`com.example.engine.voicejournal.sherpa.SherpaZipformerEngine.kt`)**:
-  - Reflection-safe `SherpaOnnxBridge` over `com.k2fsa.sherpa.onnx` (`OfflineRecognizer` / `OnlineRecognizer`, transducer config, `numThreads = 4`, `provider = "cpu"`, `sampleRate = 16000`, `featureDim = 80`) catching `UnsatisfiedLinkError` / missing classes cleanly with actionable placement instructions (`jniLibs/arm64-v8a/libonnxruntime.so`, `libsherpa-onnx-jni.so`, `app/libs/` JAR/AAR).
-  - Streams trimmed 16 kHz mono WAV in 0.75 s chunks (12,000 samples), supports incremental decode for online mode, appends 0.8 s trailing silence zeros before `inputFinished()`, supports cooperative cancellation between chunks, cleans Bengali output whitespace, and reuses initialized recognizer under a `Mutex`.
-  - ProGuard keeps `com.k2fsa.sherpa.onnx.**`; `app/build.gradle.kts` sets `packaging.jniLibs.useLegacyPackaging = false` for Android 12+ 16 KB page alignment compatibility.
-- **Offline Engine #2 — Qwen3-ASR 0.6B Bangla (`com.example.engine.voicejournal.qwen/`)**:
-  - Pluggable `Qwen3RuntimeBackend` + `Qwen3InferenceConfig` + `Qwen3BackendResolver` (never fabricates output; reports `MissingRuntime` when no ONNX/GGML/LiteRT backend is linked).
-  - `Qwen3AsrBanglaEngine`: pre-flight free RAM safety check (`>= 1400 MB`, else `LowMemoryWarning`), dynamic ARM64 CPU thread cap (4 threads on octa-core), single-threaded inference executor for native thread affinity, OOM catch/unload guard, and automatic unload on engine switch or `TRIM_MEMORY_RUNNING_LOW`/`TRIM_MEMORY_COMPLETE`.
-  - `Qwen3AudioHelpers` & `WavChunkReader`: pure-Kotlin streaming overlapping-window chunker (25 s chunks, 2 s overlap) and 1–6 word normalized Bangla/English boundary deduplication merger (`mergeOverlappingTranscripts`) + `cleanBengaliTranscript`.
+- **Offline Engine #1 — `sherpa-onnx` Zipformer2 BN (`com.example.engine.voicejournal.sherpa.SherpaZipformerEngine.kt`)**:
+  - Reflection-safe `SherpaOnnxBridge` over the official `com.k2fsa.sherpa.onnx` streaming API (`OnlineRecognizer`, `OnlineRecognizerConfig`, `OnlineTransducerModelConfig`, `OnlineModelConfig`, `FeatureConfig`, `OnlineStream`).
+  - Supports both Style A (`sherpa-onnx-*.aar` in `app/libs/`) and Style B (`sherpa-onnx-*.jar` in `app/libs/` + `libonnxruntime.so` and `libsherpa-onnx-jni.so` in `app/src/main/jniLibs/arm64-v8a/`). `ensureLoaded()` checks classes without triggering static initializers, attempts `System.loadLibrary("onnxruntime")` (ignoring if bundled by AAR), then loads `libsherpa-onnx-jni.so`, catching `UnsatisfiedLinkError` with clear diagnostics.
+  - Configured for `sherpa-onnx-streaming-zipformer-bn-vosk-2026-02-09`: `modelType = "zipformer2"` (safe fallback if omitted), `numThreads` clamped to `availableProcessors().coerceIn(1, 4)`, `provider = "cpu"`, `sampleRate = 16000`, `featureDim = 80`, `decodingMethod = "greedy_search"`, and `enableEndpoint = false` for continuous single-utterance batch decoding.
+  - Streams trimmed 16 kHz mono 16-bit PCM WAV dynamically via `SilenceTrimmer.inspectAudioFile` (handles extra metadata chunks like `LIST`/`INFO`) in 0.5 s chunks (8,000 samples), loops `while (isReady(stream)) decode(stream)`, appends 0.8 s trailing silence zeros (12,800 samples) before `inputFinished()`, drains remaining frames, emits `"Decoding with Zipformer BN…"` progress with cooperative cancellation, cleans whitespace, releases `OnlineStream` in `finally`, and keeps `OnlineRecognizer` cached until `release()` or engine switch.
+  - Gradle & R8 setup: `app/build.gradle.kts` includes `fileTree("libs")` (`*.jar`, `*.aar`), `ndk.abiFilters += listOf("arm64-v8a")`, `sourceSets.main.jniLibs.srcDirs("src/main/jniLibs")`, and `packaging.jniLibs.useLegacyPackaging = false` (Android 12–16 / 16 KB page compatible). Directory markers exist at `app/libs/.gitkeep` and `app/src/main/jniLibs/arm64-v8a/.gitkeep`. ProGuard keeps `com.k2fsa.sherpa.onnx.**` classes, constructors, fields, and native methods.
 - **Non-Secret Preferences & Backup Sync (`PreferencesManager.kt`)**:
   - Registered in `KNOWN_PREF_TYPES`: `vj_selected_engine`, `vj_silence_trim_enabled` (`true`), `vj_min_silence_ms` (`1200`, clamped `500..4000`), `vj_keep_padding_ms` (`300`, clamped `100..800`), `vj_rms_threshold` (`0.025f`, clamped `0.005f..0.15f`), `vj_gemini_model` (`gemini-2.5-flash`), `vj_delete_audio_after_success` (`true`), `vj_auto_retry_offline` (`true`).
   - **Security Rule**: Gemini API key is NEVER stored in DataStore or registered in `KNOWN_PREF_TYPES` / `settings.json`.
@@ -523,5 +525,45 @@
   - Compact model selector pill chip next to `TOOLBAR_ITEM_DICTATION_STATUS` (green/amber/red readiness dot + engine icon/short label; tap opens `VoiceModelPickerSheet`, long-press cycles next ready engine).
   - Single compact circular Batch/AI Voice Journal button (purple `#7C4DFF` accent ring) placed directly above the vertical side rail (preserving `railButtonOrder`) and beside the bottom cluster Mic button when side rail is disabled; drives `HorizontalRecordingWaveform` with `voiceJournalAudioLevelRms` during batch recording.
   - `VoiceJournalStatusBanner`: Inline status bar with elapsed timer, Pause/Resume, Cancel, Finish & Transcribe, progress indicator, cached-audio Retry, and queue/error notices; `EditorScreen` keeps screen on while active and disables swipe navigation while `VoiceModelPickerSheet` is open.
-  - Collapsible `"Voice Journal Engines (Offline & Cloud)"` section in `SettingsScreen.kt` (via `VoiceJournalSettingsSection.kt`) providing default engine chips, Gemini API key/model/Test Connection card with privacy notice, Sherpa-ONNX Zipformer BN and Qwen3-ASR 0.6B Bangla SAF ZIP/folder import & delete cards (with live progress and RAM advisory), silence trimming/audio toggles & sliders, and Pending Offline Queue controls (`Retry All Now`, `Clear Failed`).
+  - Collapsible `"Voice Journal Engines (Offline & Cloud)"` section in `SettingsScreen.kt` (via `VoiceJournalSettingsSection.kt`) providing default engine chips (`Zipformer BN`, `Gemini API`), Gemini API key/model/Test Connection card with privacy notice, Sherpa-ONNX Zipformer BN SAF ZIP/folder import & delete card (showing distinct `"No Runtime"` red badge + 1-sentence setup instruction, `"Model Missing"` amber badge + `"Import ZIP"`, or `"Ready"` green badge), silence trimming/audio toggles & sliders, and Pending Offline Queue controls (`Retry All Now`, `Clear Failed`). `VoiceModelPickerSheet.kt` mirrors the exact same 3 readiness labels (`"No Runtime"`, `"Model Missing"` + `"Import ZIP"`, `"Ready"`).
   - `MainActivity.kt` closes `VoiceModelPickerSheet` at BackHandler Priority 2 and guards against accidental exit when `voiceJournalState` is `Recording`, `Paused`, `Trimming`, or `Transcribing`.
+
+---
+
+## 16. AI Note Refinement (Gemini, Standalone)
+- **Coexistence & Security Invariant**: Standalone refinement flow sharing `SecureKeyStore.getGeminiApiKey()` and internal `GeminiRestClient` (extracted inside `GeminiTranscriptionEngine.kt`) without adding a second API key, storing keys in DataStore/ZIP backups, logging API keys or journal content, or modifying live `SpeechSupervisor` dictation, live/batch mic buttons, toolbar chips, format bar, markdown rendering, or theme.
+- **Preferences & Backup Sync (`PreferencesManager.kt` + `KNOWN_PREF_TYPES`)**:
+  - `KEY_REFINE_ENABLED` (`refine_enabled`, Boolean, default `true`)
+  - `KEY_REFINE_GEMINI_MODEL` (`refine_gemini_model`, String, default `"gemini-2.5-flash"`, independent of `KEY_VJ_GEMINI_MODEL`)
+  - `KEY_REFINE_CUSTOM_PROMPT` (`refine_custom_prompt`, String, default `DEFAULT_REFINE_PROMPT` for Bengali/English punctuation, spelling, grammar, script/Markdown preservation)
+  - `KEY_REFINE_PRESERVE_MARKDOWN` (`refine_preserve_markdown`, Boolean, default `true`)
+- **Engine (`com.example.engine.voicejournal.gemini.NoteRefinementEngine.kt`)**:
+  - Registered as lazy singleton `noteRefinementEngine` in `KothaPadApp.kt`.
+  - Exposes `RefinementState` (`Idle`, `Refining`, `Success`, `Error`), `RefinementErrorCode` (`MissingApiKey`, `EmptyNote`, `NetworkError`, `RateLimited429`, `InvalidKey`, `ServerError`, `EmptyResponse`, `Cancelled`), `RefinementResult`, and `NoteRefinementException`.
+  - Sends Gemini `generateContent` REST requests via `GeminiRestClient` (`connectTimeout = 20_000`, `readTimeout = 90_000`, `temperature = 0.15`) using `systemInstruction` for the user's custom prompt (plus a Markdown-preservation guard line when `refine_preserve_markdown` is enabled) and `contents` for raw note text.
+  - Guards against empty or suspiciously truncated responses (rejects empty output and outputs below 15% of original length when input has ≥200 chars), supports cooperative `cancel()`, and maps HTTP/network errors safely.
+- **Zero-Data-Loss Undo & Guards (`EditorViewModel.kt`)**:
+  - Stores in-memory `PreRefineSnapshot(noteId, originalText, cursorPosition, timestamp)` before applying refined text.
+  - Applies refined text through `updateTextFieldValue(...)`, triggers normal Room persistence plus `wordCount`/`charCount`/`statsStale` recomputation, and exposes `undoLastRefinement()` and `cancelRefinement()`.
+  - Blocks refinement while note is blank or while live/batch recording or transcription is active; switching notes (`loadNote`) or clearing the ViewModel cancels in-flight refinement and clears the snapshot.
+  - Emits `RefinementUiEvent` (`MissingApiKey`, `Refined`, `Failed`, `Cancelled`, `Blocked`).
+- **UI & BackHandler (`EditorTopBar.kt`, `EditorScreen.kt`, `NoteRefinementSettingsSection.kt`, `SettingsScreenHost.kt`, `SettingsScreen.kt`, `MainActivity.kt`)**:
+  - Compact Refine `IconButton` (`testTag = "editor_refine_button"`, `Icons.Rounded.AutoFixHigh` / `CircularProgressIndicator`) in `EditorTopBar` between the Language pill and Share button; Snackbars offer `"Undo"` on success and `"Settings"` when the Gemini API key is missing.
+  - Dedicated `"AI Note Refinement (Gemini)"` section in `SettingsScreen` directly below `"Voice Journal Engines (Offline & Cloud)"` with API key status pill, Enable switch, Refinement Model ID field, Preserve Markdown switch, Custom Refinement Prompt editor, `"Save Prompt & Settings"`, and `"Reset to Default Prompt"`.
+  - `MainActivity.kt` cancels active `RefinementState.Refining` on Back press (Priority 4) with Toast feedback.
+
+---
+
+## 17. Persistent Debug Signing & GitHub Import Hygiene
+- **Pinned Keystore (`app/signing/`)**:
+  - `app/signing/persistent-debug.keystore.base64` pins the debug signing certificate (SHA-256 `AB:37:DF:81:A3:61:51:7E:C0:66:22:86:71:7C:9E:A5:D2:C6:8F:6C:C8:0E:9D:65:C6:C6:A0:01:0B:F5:64:3C`) so cross-account GitHub imports in Google AI Studio preserve identical APK signatures even if root `debug.keystore.base64` is regenerated.
+  - `app/signing/README.md` documents the pinning rationale and how to restore an older account's key if upgrading over an existing install without uninstalling.
+- **Configuration-Cache-Safe Sync (`app/build.gradle.kts`)**:
+  - `SyncPersistentKeystoreTask` (`syncPersistentKeystore`) decodes `app/signing/persistent-debug.keystore.base64` (falling back to `${rootDir}/debug.keystore.base64` if absent/blank) and updates `${rootDir}/debug.keystore` (and root `debug.keystore.base64` when using the pinned source) only when missing or changed.
+  - Runs with zero `project`/`rootDir` references inside `@TaskAction` so `org.gradle.configuration-cache=true` stays clean.
+  - Wired before `preBuild`, `validateSigningDebug`, and `packageDebug` without modifying existing `signingConfigs` or `buildTypes` assignments.
+  - Legacy `SIGNING_KEY_BACKUP.txt` auto-restore is guarded so it only runs when `app/signing/persistent-debug.keystore.base64` does not exist.
+- **`.gitignore` & Gradle Hygiene**:
+  - Root `.gitignore` and `app/.gitignore` ignore transient artifacts (`.gradle/`, `**/build/`, `.build-outputs/`, `.cxx/`, `.externalNativeBuild/`, `.idea/`, `.navigation/`, `captures/`, `local.properties`, `*.iml`, `*.hprof`, `.env`, `debug.keystore`, `*.keystore`, `*.jks`) while explicitly keeping `!debug.keystore.base64`, `!app/signing/**`, `!.env.example`, and `!gradle/**`.
+  - `gradle.properties` retains `org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8`, `org.gradle.configuration-cache=true`, and `googleServices.missing.passthrough=true`.
+

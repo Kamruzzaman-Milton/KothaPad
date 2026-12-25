@@ -248,6 +248,12 @@ fun EditorScreen(
     val voiceJournalReadinessMap by viewModel.voiceJournalReadinessMap.collectAsState()
     val showVoiceModelPicker by viewModel.showVoiceModelPicker.collectAsState()
 
+    // AI Note Refinement state
+    val refinementState by viewModel.refinementState.collectAsState()
+    val refineEnabled by viewModel.refineEnabledPref.collectAsState()
+    val hasGeminiApiKey by viewModel.hasGeminiApiKey.collectAsState()
+    val isRefining = refinementState is com.example.engine.voicejournal.gemini.RefinementState.Refining
+
     // IME Detection via WindowInsets
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
@@ -366,6 +372,52 @@ fun EditorScreen(
         }
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Surface AI Note Refinement feedback with instant Undo / Settings actions
+    LaunchedEffect(viewModel) {
+        viewModel.refinementEvents.collect { event ->
+            when (event) {
+                is EditorViewModel.RefinementUiEvent.MissingApiKey -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Add Gemini API key in Settings to refine notes",
+                        actionLabel = "Settings",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.navigateTo("SETTINGS")
+                    }
+                }
+                is EditorViewModel.RefinementUiEvent.Refined -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Note refined with Gemini",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Long
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.undoLastRefinement()
+                    }
+                }
+                is EditorViewModel.RefinementUiEvent.Failed -> {
+                    snackbarHostState.showSnackbar(
+                        message = event.message,
+                        duration = SnackbarDuration.Long
+                    )
+                }
+                is EditorViewModel.RefinementUiEvent.Cancelled -> {
+                    snackbarHostState.showSnackbar(
+                        message = "Refinement cancelled",
+                        duration = SnackbarDuration.Short
+                    )
+                }
+                is EditorViewModel.RefinementUiEvent.Blocked -> {
+                    snackbarHostState.showSnackbar(
+                        message = event.message,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
         }
     }
 
@@ -489,6 +541,12 @@ fun EditorScreen(
                                     ?: allNotes.find { it.title.contains("KothaPad features") })?.let {
                                     viewModel.loadNote(it)
                                 }
+                            },
+                            showRefineButton = refineEnabled,
+                            isRefining = isRefining,
+                            isRefineReady = hasGeminiApiKey && textFieldValue.text.isNotBlank(),
+                            onRefineClick = {
+                                viewModel.refineCurrentNote()
                             }
                         )
 

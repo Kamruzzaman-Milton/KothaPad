@@ -65,6 +65,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PostAdd
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import com.example.data.model.NotificationDisplayMode
 import com.example.data.model.ScheduledReminder
 import com.example.data.model.FloatingNotificationConfig
@@ -388,6 +389,7 @@ fun SettingsScreen(
     persistentNotificationEnabled: Boolean = false,
     onPersistentNotificationEnabledChange: (Boolean) -> Unit = {},
     voiceJournalSectionContent: @Composable () -> Unit = {},
+    noteRefinementSectionContent: @Composable () -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2558,13 +2560,29 @@ fun SettingsScreen(
             SettingHeadlineSection(
                 id = "voice_journal_engines",
                 title = "Voice Journal Engines (Offline & Cloud)",
-                subtitle = "Zipformer BN, Qwen3-ASR BN, Gemini API, silence trimming & offline queue",
+                subtitle = "Zipformer BN, Gemini API, silence trimming & offline queue",
                 icon = Icons.Outlined.Mic,
                 items = listOf(
                     SettingItem.CustomContent(
                         id = "voice_journal_engines_content",
                         content = {
                             voiceJournalSectionContent()
+                        }
+                    )
+                )
+            ),
+
+            // AI Note Refinement (Gemini) Section
+            SettingHeadlineSection(
+                id = "ai_note_refinement",
+                title = "AI Note Refinement (Gemini)",
+                subtitle = "One-tap spelling, grammar & punctuation fix using your custom prompt",
+                icon = Icons.Rounded.AutoFixHigh,
+                items = listOf(
+                    SettingItem.CustomContent(
+                        id = "ai_note_refinement_content",
+                        content = {
+                            noteRefinementSectionContent()
                         }
                     )
                 )

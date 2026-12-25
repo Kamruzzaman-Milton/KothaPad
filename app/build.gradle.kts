@@ -1,5 +1,5 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.util.Base64
+import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 // Auto-restore workspace essentials (debug.keystore and .env) if imported from GitHub
 val rootDebugKeystore = file("${rootDir}/debug.keystore")
@@ -33,7 +33,8 @@ val backupKeyFile = file("${rootDir}/SIGNING_KEY_BACKUP.txt")
 val base64KeyFile = file("${rootDir}/debug.keystore.base64")
 val keystoreFile = file("${rootDir}/debug.keystore")
 
-if (backupKeyFile.exists() && (!base64KeyFile.exists() || !keystoreFile.exists())) {
+val persistentSigningKey = file("signing/persistent-debug.keystore.base64")
+if (!persistentSigningKey.exists() && backupKeyFile.exists() && (!base64KeyFile.exists() || !keystoreFile.exists())) {
   try {
     val backupLines = backupKeyFile.readLines()
     val keyLine = backupLines.firstOrNull { it.startsWith("MIIK") }
@@ -79,6 +80,10 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    ndk {
+      abiFilters += listOf("arm64-v8a")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -127,10 +132,16 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  sourceSets {
+    getByName("main") {
+      jniLibs.srcDirs("src/main/jniLibs")
+    }
+  }
   packaging {
     jniLibs {
       // Stores uncompressed, page-aligned native .so libraries (Android 12–16 / 16 KB page compatible).
-      // When bundling sherpa-onnx binaries, place arm64-v8a .so files under app/src/main/jniLibs/arm64-v8a/.
+      // For Style B packaging (JAR in app/libs/), place arm64-v8a .so files in app/src/main/jniLibs/arm64-v8a/.
+      // Do NOT duplicate .so files there if placing a full sherpa-onnx-*.aar in app/libs/.
       useLegacyPackaging = false
     }
   }
@@ -149,6 +160,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
@@ -227,5 +239,67 @@ val copyApkToRootTask = tasks.register<CopyApkTask>("copyApkToRoot") {
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {
   finalizedBy(copyApkToRootTask)
+}
+
+abstract class SyncPersistentKeystoreTask : DefaultTask() {
+  @get:InputFile
+  abstract val sourceBase64File: RegularFileProperty
+
+  @get:OutputFile
+  abstract val targetKeystoreFile: RegularFileProperty
+
+  @get:Optional
+  @get:OutputFile
+  abstract val targetRootBase64File: RegularFileProperty
+
+  @TaskAction
+  fun sync() {
+    val srcFile = sourceBase64File.get().asFile
+    val rawBase64 = srcFile.readText().trim()
+    if (rawBase64.isEmpty()) {
+      throw GradleException(
+        "Persistent keystore base64 source file is empty: ${srcFile.absolutePath}"
+      )
+    }
+
+    val decodedBytes = Base64.getMimeDecoder().decode(rawBase64)
+    val keystoreOut = targetKeystoreFile.get().asFile
+    keystoreOut.parentFile?.mkdirs()
+    if (!keystoreOut.exists() || !keystoreOut.readBytes().contentEquals(decodedBytes)) {
+      keystoreOut.writeBytes(decodedBytes)
+    }
+
+    if (targetRootBase64File.isPresent) {
+      val normalizedBase64 = rawBase64.replace("\\s+".toRegex(), "") + "\n"
+      val rootBase64Out = targetRootBase64File.get().asFile
+      rootBase64Out.parentFile?.mkdirs()
+      if (!rootBase64Out.exists() || rootBase64Out.readText() != normalizedBase64) {
+        rootBase64Out.writeText(normalizedBase64)
+      }
+    }
+  }
+}
+
+val persistentBase64Ref = layout.projectDirectory.file("signing/persistent-debug.keystore.base64")
+val rootDirLayout = rootProject.layout.projectDirectory
+val usePersistentKeystore =
+  persistentBase64Ref.asFile.exists() && persistentBase64Ref.asFile.readText().isNotBlank()
+
+val syncPersistentKeystore = tasks.register<SyncPersistentKeystoreTask>("syncPersistentKeystore") {
+  group = "build setup"
+  description = "Syncs debug.keystore and root debug.keystore.base64 from the pinned persistent key."
+  if (usePersistentKeystore) {
+    sourceBase64File.set(persistentBase64Ref)
+    targetRootBase64File.set(rootDirLayout.file("debug.keystore.base64"))
+  } else {
+    sourceBase64File.set(rootDirLayout.file("debug.keystore.base64"))
+  }
+  targetKeystoreFile.set(rootDirLayout.file("debug.keystore"))
+}
+
+tasks.matching {
+  it.name == "preBuild" || it.name == "validateSigningDebug" || it.name == "packageDebug"
+}.configureEach {
+  dependsOn(syncPersistentKeystore)
 }
 

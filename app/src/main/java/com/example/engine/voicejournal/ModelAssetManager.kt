@@ -20,34 +20,14 @@ import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
 /**
- * Detected model artifact layout inside `qwen3_asr_bn/`.
- */
-enum class Qwen3ModelFormat(val displayName: String) {
-    ONNX("ONNX"),
-    GGUF("GGUF"),
-    TFLITE("TFLite"),
-    SAFETENSORS("SafeTensors"),
-    BIN("Binary Weights"),
-    UNKNOWN("Unknown")
-}
-
-/**
- * Validated file paths for a `sherpa-onnx` Zipformer transducer model.
+ * Validated file paths for a `sherpa-onnx` streaming Zipformer2 transducer model.
  */
 data class SherpaModelFiles(
     val encoder: File,
     val decoder: File,
     val joiner: File,
-    val tokens: File
-)
-
-/**
- * Validated file paths and format metadata for a `Qwen3-ASR 0.6B Bangla` model directory.
- */
-data class Qwen3ModelFiles(
-    val weightFiles: List<File>,
-    val metadataFiles: List<File>,
-    val detectedFormat: Qwen3ModelFormat
+    val tokens: File,
+    val bpeModel: File? = null
 )
 
 /**
@@ -86,10 +66,21 @@ class ModelAssetManager(context: Context) {
     fun getModelDir(engineType: VoiceJournalEngineType): File {
         val folderName = when (engineType) {
             VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> SHERPA_DIR_NAME
-            VoiceJournalEngineType.QWEN3_ASR_BN -> QWEN3_DIR_NAME
             VoiceJournalEngineType.GEMINI_API -> GEMINI_DIR_NAME
         }
         return File(modelsRootDir, folderName)
+    }
+
+    /**
+     * Safely removes any leftover directories from retired offline engines (such as legacy
+     * `qwen3_asr_bn/` and its `.tmp`/`.bak` staging folders) without throwing.
+     */
+    fun cleanupLegacyModelDirs() {
+        for (legacyName in LEGACY_MODEL_DIR_NAMES) {
+            cleanDirQuietly(File(modelsRootDir, legacyName))
+            cleanDirQuietly(File(modelsRootDir, "$legacyName.tmp"))
+            cleanDirQuietly(File(modelsRootDir, "$legacyName.bak"))
+        }
     }
 
     /**
@@ -149,7 +140,10 @@ class ModelAssetManager(context: Context) {
                             if (!entry.isDirectory) {
                                 val normalizedName = entry.name.replace('\\', '/')
                                 if (normalizedName.contains("__MACOSX/") ||
-                                    normalizedName.substringAfterLast('/').startsWith("._")
+                                    normalizedName.contains("/test_wavs/", ignoreCase = true) ||
+                                    normalizedName.startsWith("test_wavs/", ignoreCase = true) ||
+                                    normalizedName.substringAfterLast('/').startsWith("._") ||
+                                    normalizedName.substringAfterLast('/').equals("README.md", ignoreCase = true)
                                 ) {
                                     zis.closeEntry()
                                     entry = zis.nextEntry
@@ -360,6 +354,9 @@ class ModelAssetManager(context: Context) {
         val tokens = candidates.firstOrNull {
             it.isFile && it.length() > 0L && it.name.equals("tokens.txt", ignoreCase = true)
         }
+        val bpeModel = candidates.firstOrNull {
+            it.isFile && it.length() > 0L && it.name.equals("bpe.model", ignoreCase = true)
+        }
 
         val missing = mutableListOf<String>()
         if (encoder == null) missing.add("encoder (*encoder*.onnx)")
@@ -385,71 +382,8 @@ class ModelAssetManager(context: Context) {
                 encoder = encoder!!,
                 decoder = decoder!!,
                 joiner = joiner!!,
-                tokens = tokens!!
-            )
-        )
-    }
-
-    /**
-     * Discovers and validates Qwen3-ASR 0.6B Bangla weights and tokenizer/config files inside [rootDir].
-     */
-    fun resolveQwen3ModelFiles(
-        rootDir: File = getModelDir(VoiceJournalEngineType.QWEN3_ASR_BN)
-    ): Result<Qwen3ModelFiles> {
-        if (!rootDir.exists() || !rootDir.isDirectory) {
-            return Result.failure(
-                IllegalStateException("Qwen3-ASR BN model folder is not installed.")
-            )
-        }
-
-        val allFiles = listFilesUpToDepth(rootDir, MAX_SCAN_DEPTH).filter { it.isFile }
-        if (allFiles.isEmpty()) {
-            return Result.failure(
-                IllegalStateException("Qwen3-ASR BN model folder is empty.")
-            )
-        }
-
-        val weightExtensions = setOf("onnx", "gguf", "bin", "safetensors", "litertlm", "tflite")
-        val metadataNames = setOf(
-            "tokenizer.json",
-            "vocab.json",
-            "config.json",
-            "tokens.txt",
-            "tokenizer.model",
-            "preprocessor_config.json",
-            "merges.txt",
-            "generation_config.json"
-        )
-
-        val candidateWeights = allFiles.filter { it.extension.lowercase(Locale.US) in weightExtensions }
-        val zeroByteWeights = candidateWeights.filter { it.length() == 0L }
-        val validWeights = candidateWeights.filter { it.length() > 0L }
-        val metadataFiles = allFiles.filter {
-            it.length() > 0L && it.name.lowercase(Locale.US) in metadataNames
-        }
-
-        if (zeroByteWeights.isNotEmpty()) {
-            return Result.failure(
-                IllegalStateException(
-                    "Corrupted/empty weight file(s) found: ${zeroByteWeights.joinToString { it.name }}."
-                )
-            )
-        }
-
-        if (validWeights.isEmpty()) {
-            return Result.failure(
-                IllegalStateException(
-                    "No model weight files (*.onnx, *.gguf, *.bin, *.safetensors, *.litertlm, *.tflite) found in qwen3_asr_bn/."
-                )
-            )
-        }
-
-        val detectedFormat = detectQwen3Format(validWeights)
-        return Result.success(
-            Qwen3ModelFiles(
-                weightFiles = validWeights.sortedByDescending { it.length() },
-                metadataFiles = metadataFiles.sortedBy { it.name },
-                detectedFormat = detectedFormat
+                tokens = tokens!!,
+                bpeModel = bpeModel
             )
         )
     }
@@ -457,6 +391,7 @@ class ModelAssetManager(context: Context) {
     /**
      * Safely deletes the installed model for [engineType], invoking any registered release hook
      * first so loaded native recognizers never hold open file descriptors.
+     * Also cleans up any leftover legacy retired-engine directories quietly.
      */
     suspend fun deleteModel(
         engineType: VoiceJournalEngineType,
@@ -474,6 +409,7 @@ class ModelAssetManager(context: Context) {
                 cleanDirQuietly(targetDir)
                 cleanDirQuietly(stagingDir)
                 cleanDirQuietly(backupDir)
+                cleanupLegacyModelDirs()
                 Unit
             }
         }
@@ -502,13 +438,18 @@ class ModelAssetManager(context: Context) {
                 val res = resolveSherpaModelFiles(dir)
                 res.fold(
                     onSuccess = { files ->
-                        val summary = listOf(files.encoder, files.decoder, files.joiner, files.tokens)
-                            .joinToString(", ") { it.name }
+                        val summaryParts = mutableListOf(
+                            files.encoder.name,
+                            files.decoder.name,
+                            files.joiner.name,
+                            files.tokens.name
+                        )
+                        files.bpeModel?.let { summaryParts.add(it.name) }
                         InstalledModelInfo(
                             engineType = engineType,
                             rootDir = dir,
                             totalSizeBytes = sizeBytes,
-                            filesSummary = summary,
+                            filesSummary = summaryParts.joinToString(", "),
                             isValid = true,
                             detectedFormat = "ONNX"
                         )
@@ -521,38 +462,6 @@ class ModelAssetManager(context: Context) {
                             filesSummary = "",
                             isValid = false,
                             validationError = err.message
-                        )
-                    }
-                )
-            }
-            VoiceJournalEngineType.QWEN3_ASR_BN -> {
-                val res = resolveQwen3ModelFiles(dir)
-                res.fold(
-                    onSuccess = { files ->
-                        val weightDesc = "${files.weightFiles.size} weight file(s)"
-                        val metaDesc = if (files.metadataFiles.isNotEmpty()) {
-                            ", ${files.metadataFiles.size} config/tokenizer file(s)"
-                        } else {
-                            ""
-                        }
-                        InstalledModelInfo(
-                            engineType = engineType,
-                            rootDir = dir,
-                            totalSizeBytes = sizeBytes,
-                            filesSummary = "${files.detectedFormat.displayName} • $weightDesc$metaDesc",
-                            isValid = true,
-                            detectedFormat = files.detectedFormat.displayName
-                        )
-                    },
-                    onFailure = { err ->
-                        InstalledModelInfo(
-                            engineType = engineType,
-                            rootDir = dir,
-                            totalSizeBytes = sizeBytes,
-                            filesSummary = "",
-                            isValid = false,
-                            validationError = err.message,
-                            detectedFormat = Qwen3ModelFormat.UNKNOWN.displayName
                         )
                     }
                 )
@@ -605,18 +514,6 @@ class ModelAssetManager(context: Context) {
             ?: matching.first()
     }
 
-    private fun detectQwen3Format(weightFiles: List<File>): Qwen3ModelFormat {
-        val exts = weightFiles.map { it.extension.lowercase(Locale.US) }.toSet()
-        return when {
-            "onnx" in exts -> Qwen3ModelFormat.ONNX
-            "gguf" in exts -> Qwen3ModelFormat.GGUF
-            "litertlm" in exts || "tflite" in exts -> Qwen3ModelFormat.TFLITE
-            "safetensors" in exts -> Qwen3ModelFormat.SAFETENSORS
-            "bin" in exts -> Qwen3ModelFormat.BIN
-            else -> Qwen3ModelFormat.UNKNOWN
-        }
-    }
-
     private fun collectDocumentFiles(
         dir: DocumentFile,
         prefix: String,
@@ -627,7 +524,12 @@ class ModelAssetManager(context: Context) {
         if (depth > maxDepth) return
         dir.listFiles().forEach { child ->
             val name = child.name ?: return@forEach
-            if (name.startsWith("._") || name == "__MACOSX") return@forEach
+            if (name.startsWith("._") || name == "__MACOSX" ||
+                name.equals("test_wavs", ignoreCase = true) ||
+                name.equals("README.md", ignoreCase = true)
+            ) {
+                return@forEach
+            }
             val safeName = name.replace("..", "_").replace('/', '_').replace('\\', '_')
             val relPath = if (prefix.isEmpty()) safeName else "$prefix/$safeName"
             if (child.isDirectory) {
@@ -644,9 +546,13 @@ class ModelAssetManager(context: Context) {
             if (depth > maxDepth) return
             dir.listFiles()?.forEach { child ->
                 if (child.isFile) {
-                    results.add(child)
+                    if (!child.name.equals("README.md", ignoreCase = true)) {
+                        results.add(child)
+                    }
                 } else if (child.isDirectory) {
-                    walk(child, depth + 1)
+                    if (!child.name.equals("test_wavs", ignoreCase = true) && child.name != "__MACOSX") {
+                        walk(child, depth + 1)
+                    }
                 }
             }
         }
@@ -690,8 +596,8 @@ class ModelAssetManager(context: Context) {
         private const val TAG = "ModelAssetManager"
         const val MODELS_ROOT_DIR_NAME = "voice_models"
         const val SHERPA_DIR_NAME = "sherpa_zipformer_bn"
-        const val QWEN3_DIR_NAME = "qwen3_asr_bn"
         const val GEMINI_DIR_NAME = "gemini_api"
+        private val LEGACY_MODEL_DIR_NAMES = listOf("qwen3_asr_bn")
         private const val MAX_SCAN_DEPTH = 2
         private const val STREAM_BUFFER_SIZE = 64 * 1024
     }

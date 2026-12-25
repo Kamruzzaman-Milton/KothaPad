@@ -288,7 +288,16 @@ class PreferencesManager(private val context: Context) {
         val KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS = booleanPreferencesKey("vj_delete_audio_after_success")
         val KEY_VJ_AUTO_RETRY_OFFLINE = booleanPreferencesKey("vj_auto_retry_offline")
 
+        // AI Note Refinement Settings Keys (NON-SECRET ONLY — shares Gemini API key from SecureKeyStore)
+        val KEY_REFINE_ENABLED = booleanPreferencesKey("refine_enabled")
+        val KEY_REFINE_GEMINI_MODEL = stringPreferencesKey("refine_gemini_model")
+        val KEY_REFINE_CUSTOM_PROMPT = stringPreferencesKey("refine_custom_prompt")
+        val KEY_REFINE_PRESERVE_MARKDOWN = booleanPreferencesKey("refine_preserve_markdown")
+
         const val DEFAULT_VJ_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_REFINE_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_REFINE_PROMPT =
+            "You are a careful Bengali and English personal journal editor. Refine the following note by correcting speech-to-text recognition errors, spelling mistakes, and grammar issues, and adding accurate Bengali punctuation (। , ? !) and English punctuation where needed. Preserve the exact original meaning, tone, first-person voice, dates, headings, Markdown formatting (like # headings, ==highlights==, - [ ] checkboxes, **bold**, lists), and keep Bengali in Bengali script and English in English script (do NOT translate). Do NOT summarize, remove details, or add commentary. Output ONLY the refined note text."
         const val VJ_MIN_SILENCE_MS_DEFAULT = 1200
         const val VJ_MIN_SILENCE_MS_MIN = 500
         const val VJ_MIN_SILENCE_MS_MAX = 4000
@@ -441,7 +450,11 @@ class PreferencesManager(private val context: Context) {
             KEY_VJ_RMS_THRESHOLD.name to PrefType.FLOAT,
             KEY_VJ_GEMINI_MODEL.name to PrefType.STRING,
             KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS.name to PrefType.BOOLEAN,
-            KEY_VJ_AUTO_RETRY_OFFLINE.name to PrefType.BOOLEAN
+            KEY_VJ_AUTO_RETRY_OFFLINE.name to PrefType.BOOLEAN,
+            KEY_REFINE_ENABLED.name to PrefType.BOOLEAN,
+            KEY_REFINE_GEMINI_MODEL.name to PrefType.STRING,
+            KEY_REFINE_CUSTOM_PROMPT.name to PrefType.STRING,
+            KEY_REFINE_PRESERVE_MARKDOWN.name to PrefType.BOOLEAN
         )
 
         val KNOWN_SYNC_PREF_TYPES: Map<String, PrefType> = mapOf(
@@ -697,7 +710,9 @@ class PreferencesManager(private val context: Context) {
 
     // Batch Voice Journal Flows (Non-Secret Preferences Only)
     val vjSelectedEngine: Flow<String> = context.dataStore.data.map {
-        it[KEY_VJ_SELECTED_ENGINE] ?: com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN.name
+        com.example.engine.voicejournal.VoiceJournalEngineType.fromName(
+            it[KEY_VJ_SELECTED_ENGINE]
+        ).name
     }
     val vjSilenceTrimEnabled: Flow<Boolean> = context.dataStore.data.map {
         it[KEY_VJ_SILENCE_TRIM_ENABLED] ?: true
@@ -747,6 +762,33 @@ class PreferencesManager(private val context: Context) {
     }
     suspend fun setVjAutoRetryOffline(autoRetry: Boolean) = context.dataStore.edit {
         it[KEY_VJ_AUTO_RETRY_OFFLINE] = autoRetry
+    }
+
+    // AI Note Refinement Flows & Setters (Non-Secret Preferences Only)
+    val refineEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_REFINE_ENABLED] ?: true
+    }
+    val refineGeminiModel: Flow<String> = context.dataStore.data.map {
+        it[KEY_REFINE_GEMINI_MODEL]?.takeIf { m -> m.isNotBlank() } ?: DEFAULT_REFINE_GEMINI_MODEL
+    }
+    val refineCustomPrompt: Flow<String> = context.dataStore.data.map {
+        it[KEY_REFINE_CUSTOM_PROMPT]?.takeIf { p -> p.isNotBlank() } ?: DEFAULT_REFINE_PROMPT
+    }
+    val refinePreserveMarkdown: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_REFINE_PRESERVE_MARKDOWN] ?: true
+    }
+
+    suspend fun setRefineEnabled(enabled: Boolean) = context.dataStore.edit {
+        it[KEY_REFINE_ENABLED] = enabled
+    }
+    suspend fun setRefineGeminiModel(modelId: String) = context.dataStore.edit {
+        it[KEY_REFINE_GEMINI_MODEL] = modelId.trim().ifEmpty { DEFAULT_REFINE_GEMINI_MODEL }
+    }
+    suspend fun setRefineCustomPrompt(prompt: String) = context.dataStore.edit {
+        it[KEY_REFINE_CUSTOM_PROMPT] = prompt.trim().ifEmpty { DEFAULT_REFINE_PROMPT }
+    }
+    suspend fun setRefinePreserveMarkdown(preserve: Boolean) = context.dataStore.edit {
+        it[KEY_REFINE_PRESERVE_MARKDOWN] = preserve
     }
 
     suspend fun setNoteSortOption(option: String) {

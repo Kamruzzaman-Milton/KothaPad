@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -85,14 +84,13 @@ fun VoiceModelPickerSheet(
                     is EngineReadinessStatus.MissingApiKey ->
                         Triple("Missing API key", Color(0xFFD32F2F), "Configure Key")
                     is EngineReadinessStatus.MissingModel ->
-                        Triple("Model not installed", Color(0xFFF57C00), "Import Model")
+                        Triple("Model Missing", Color(0xFFF57C00), "Import ZIP")
                     is EngineReadinessStatus.MissingRuntime ->
-                        Triple("Runtime missing", Color(0xFFD32F2F), "Details")
+                        Triple("No Runtime", Color(0xFFD32F2F), "Details")
                 }
 
                 val engineIcon = when (engineType) {
                     VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
-                    VoiceJournalEngineType.QWEN3_ASR_BN -> Icons.Default.Memory
                     VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
                 }
 
