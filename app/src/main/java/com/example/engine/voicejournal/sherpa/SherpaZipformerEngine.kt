@@ -167,8 +167,11 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
             ?: return Result.failure(IllegalStateException("sherpa-onnx createStream() method missing."))
 
         return runCatching {
-            val stream = streamMethod.invoke(recognizer)
-                ?: throw IllegalStateException("sherpa-onnx returned null OnlineStream.")
+            val stream = if (streamMethod.parameterTypes.size == 1) {
+                streamMethod.invoke(recognizer, "")
+            } else {
+                streamMethod.invoke(recognizer)
+            } ?: throw IllegalStateException("sherpa-onnx returned null OnlineStream.")
             ReflectiveOnlineStreamHandle(
                 stream = stream,
                 recognizer = recognizer,
@@ -238,7 +241,11 @@ class SherpaOnnxBridge : SherpaRuntimeBridge {
         }
 
         recognizerInstance = recognizer
-        createStreamMethod = recCls.getMethod("createStream")
+        createStreamMethod = try {
+            recCls.getMethod("createStream")
+        } catch (_: NoSuchMethodException) {
+            recCls.getMethod("createStream", String::class.java)
+        }
         isReadyMethod = recCls.methods.firstOrNull {
             it.name == "isReady" && it.parameterTypes.size == 1
         }

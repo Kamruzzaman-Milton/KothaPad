@@ -20,6 +20,27 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
+function resolveLatestApkPath() {
+  const candidates = [
+    path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
+    path.join(__dirname, 'KothaPad.apk')
+  ];
+  let bestPath = null;
+  let bestMtime = 0;
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const stats = fs.statSync(candidate);
+        if (stats.size > 0 && stats.mtimeMs >= bestMtime) {
+          bestPath = candidate;
+          bestMtime = stats.mtimeMs;
+        }
+      }
+    } catch (_) {}
+  }
+  return bestPath || path.join(__dirname, 'KothaPad.apk');
+}
+
 const server = http.createServer((req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   let pathname = decodeURIComponent(parsedUrl.pathname);
@@ -36,7 +57,7 @@ const server = http.createServer((req, res) => {
 
   // API Status endpoint
   if (pathname === '/api/status') {
-    const apkPath = path.join(__dirname, 'KothaPad.apk');
+    const apkPath = resolveLatestApkPath();
     let apkSize = 0;
     let apkAvailable = false;
     let apkMtime = null;
@@ -68,7 +89,7 @@ const server = http.createServer((req, res) => {
 
   // APK Download routes
   if (pathname === '/api/download' || pathname === '/download' || pathname === '/KothaPad.apk') {
-    const apkPath = path.join(__dirname, 'KothaPad.apk');
+    const apkPath = resolveLatestApkPath();
     if (fs.existsSync(apkPath)) {
       const stat = fs.statSync(apkPath);
       res.writeHead(200, {
@@ -123,7 +144,7 @@ const server = http.createServer((req, res) => {
 });
 
 function serveDashboard(res) {
-  const apkPath = path.join(__dirname, 'KothaPad.apk');
+  const apkPath = resolveLatestApkPath();
   let apkSizeMb = '19.0';
   let apkExists = false;
   try {

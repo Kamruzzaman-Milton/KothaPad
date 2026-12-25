@@ -139,9 +139,8 @@ android {
   }
   packaging {
     jniLibs {
-      // Stores uncompressed, page-aligned native .so libraries (Android 12–16 / 16 KB page compatible).
-      // For Style B packaging (JAR in app/libs/), place arm64-v8a .so files in app/src/main/jniLibs/arm64-v8a/.
-      // Do NOT duplicate .so files there if placing a full sherpa-onnx-*.aar in app/libs/.
+      // Stores uncompressed, 16 KB page-aligned native .so libraries (extractNativeLibs = false).
+      // Pairs with app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar; do NOT duplicate .so files in jniLibs.
       useLegacyPackaging = false
     }
   }
