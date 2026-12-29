@@ -19,6 +19,13 @@ enum class VoiceJournalEngineType(
         supportsAutoEnglishBengaliSwitch = false,
         description = "Bengali-focused offline neural model optimized for fast transcription."
     ),
+    TINY_ASR_BN(
+        displayName = "TinyASR BN",
+        badge = "Offline • Accurate",
+        shortPillLabel = "TinyASR",
+        supportsAutoEnglishBengaliSwitch = false,
+        description = "Bengali (Auto-Punctuation & Paragraphs)"
+    ),
     GEMINI_API(
         displayName = "Gemini API",
         badge = "Cloud • Mixed BN/EN",
@@ -30,7 +37,10 @@ enum class VoiceJournalEngineType(
     companion object {
         fun fromName(name: String?): VoiceJournalEngineType {
             if (name.isNullOrBlank()) return SHERPA_ZIPFORMER_BN
-            return entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            val normalized = name.trim().uppercase()
+            if (normalized == "QWEN3_ASR_BN") return SHERPA_ZIPFORMER_BN
+            if (normalized == "TINY-ASR-BN" || normalized == "TINY_ASR_BN") return TINY_ASR_BN
+            return entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) }
                 ?: SHERPA_ZIPFORMER_BN
         }
     }

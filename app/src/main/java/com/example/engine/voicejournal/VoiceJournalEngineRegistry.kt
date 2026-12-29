@@ -43,6 +43,8 @@ class VoiceJournalEngineRegistry(
                 }
                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN ->
                     EngineReadinessStatus.MissingModel("Zipformer BN offline model not installed yet.")
+                VoiceJournalEngineType.TINY_ASR_BN ->
+                    EngineReadinessStatus.MissingRuntime("TinyASR native runtime (libtinyasr-jni.so) is not bundled yet.")
             }
         }
     )
@@ -80,6 +82,31 @@ class VoiceJournalEngineRegistry(
     }
 
     fun getActiveEngine(): TranscriptionEngine = getEngine(_selectedEngineType.value)
+
+    /**
+     * Resolves the engine type to run for a session.
+     * If [preferred] is `TINY_ASR_BN` but its runtime or model is missing on this device,
+     * falls back to `SHERPA_ZIPFORMER_BN` when ready — WITHOUT overwriting the saved preference.
+     */
+    fun resolveRunnableEngineType(
+        preferred: VoiceJournalEngineType = _selectedEngineType.value
+    ): VoiceJournalEngineType {
+        val statuses = _readinessMap.value
+        val prefStatus = statuses[preferred]
+        val isPrefRunnable = prefStatus is EngineReadinessStatus.Ready ||
+            prefStatus is EngineReadinessStatus.LowMemoryWarning
+        if (isPrefRunnable) return preferred
+
+        if (preferred == VoiceJournalEngineType.TINY_ASR_BN) {
+            val sherpaStatus = statuses[VoiceJournalEngineType.SHERPA_ZIPFORMER_BN]
+            if (sherpaStatus is EngineReadinessStatus.Ready ||
+                sherpaStatus is EngineReadinessStatus.LowMemoryWarning
+            ) {
+                return VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
+            }
+        }
+        return preferred
+    }
 
     /**
      * Switches the selected engine safely without tearing down any active recording buffer.
@@ -215,6 +242,16 @@ class VoiceJournalEngineRegistry(
                         "Zipformer BN offline model files are not installed yet."
                     )
                 }
+                VoiceJournalEngineType.TINY_ASR_BN -> {
+                    when (val load = com.example.engine.voicejournal.tinyasr.TinyAsrNativeBridge.ensureLoaded()) {
+                        is com.example.engine.voicejournal.tinyasr.RuntimeLoadResult.Unavailable ->
+                            EngineReadinessStatus.MissingRuntime(load.reason)
+                        is com.example.engine.voicejournal.tinyasr.RuntimeLoadResult.Loaded ->
+                            EngineReadinessStatus.MissingModel(
+                                "TinyASR BN model files are not installed yet."
+                            )
+                    }
+                }
             }
         }
 
@@ -254,6 +291,9 @@ class VoiceJournalEngineRegistry(
         ): Map<VoiceJournalEngineType, () -> TranscriptionEngine> = mapOf(
             VoiceJournalEngineType.SHERPA_ZIPFORMER_BN to {
                 DefaultUnavailableEngine(VoiceJournalEngineType.SHERPA_ZIPFORMER_BN, secureKeyStore)
+            },
+            VoiceJournalEngineType.TINY_ASR_BN to {
+                DefaultUnavailableEngine(VoiceJournalEngineType.TINY_ASR_BN, secureKeyStore)
             },
             VoiceJournalEngineType.GEMINI_API to {
                 DefaultUnavailableEngine(VoiceJournalEngineType.GEMINI_API, secureKeyStore)

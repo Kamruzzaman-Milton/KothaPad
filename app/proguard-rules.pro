@@ -27,3 +27,19 @@
 -keepclasseswithmembernames class com.k2fsa.sherpa.onnx.** {
     native <methods>;
 }
+
+# TinyASR JNI bridge (keep classes, constructors, native methods, and callback interface)
+-keep class com.example.engine.voicejournal.tinyasr.TinyAsrNativeBridge { *; }
+-keepclassmembers class com.example.engine.voicejournal.tinyasr.TinyAsrNativeBridge {
+    public <init>(...);
+    native <methods>;
+    *;
+}
+-keepclasseswithmembernames class com.example.engine.voicejournal.tinyasr.TinyAsrNativeBridge {
+    native <methods>;
+}
+-keep interface com.example.engine.voicejournal.tinyasr.TinyAsrProgressCallback { *; }
+-keep class * implements com.example.engine.voicejournal.tinyasr.TinyAsrProgressCallback {
+    public void onProgress(float, java.lang.String);
+}
+

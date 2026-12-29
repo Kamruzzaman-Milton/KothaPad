@@ -156,11 +156,22 @@ class EditorViewModel(
     private val _sherpaModelInfo = MutableStateFlow<com.example.engine.voicejournal.InstalledModelInfo?>(null)
     val sherpaModelInfo: StateFlow<com.example.engine.voicejournal.InstalledModelInfo?> = _sherpaModelInfo.asStateFlow()
 
+    private val _tinyAsrAssetStatus =
+        MutableStateFlow<com.example.engine.voicejournal.tinyasr.TinyAsrAssetStatus?>(null)
+    val tinyAsrAssetStatus: StateFlow<com.example.engine.voicejournal.tinyasr.TinyAsrAssetStatus?> =
+        _tinyAsrAssetStatus.asStateFlow()
+
+    val tinyAsrDownloadStates: StateFlow<Map<com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent, com.example.engine.voicejournal.tinyasr.ComponentDownloadState>>
+        get() = vjApp.tinyAsrModelDownloader.downloadStates
+
+    private val tinyAsrDownloadJobs =
+        mutableMapOf<com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent, Job>()
+
     private val _modelImportProgress = MutableStateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>>(emptyMap())
     val modelImportProgress: StateFlow<Map<com.example.engine.voicejournal.VoiceJournalEngineType, Pair<Float, String>>> = _modelImportProgress.asStateFlow()
 
     val vjSilenceTrimEnabledPref: StateFlow<Boolean> = preferencesManager.vjSilenceTrimEnabled
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val vjMinSilenceMsPref: StateFlow<Int> = preferencesManager.vjMinSilenceMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1200)
     val vjKeepPaddingMsPref: StateFlow<Int> = preferencesManager.vjKeepPaddingMs
@@ -173,6 +184,18 @@ class EditorViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val vjAutoRetryOfflinePref: StateFlow<Boolean> = preferencesManager.vjAutoRetryOffline
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    // TinyASR Bengali preferences
+    val vjTinyAsrBeamSizePref: StateFlow<Int> = preferencesManager.vjTinyAsrBeamSize
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PreferencesManager.VJ_TINYASR_BEAM_SIZE_DEFAULT)
+    val vjTinyAsrPunctuationPref: StateFlow<Boolean> = preferencesManager.vjTinyAsrPunctuation
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val vjTinyAsrAutoParagraphPref: StateFlow<Boolean> = preferencesManager.vjTinyAsrAutoParagraph
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val vjTinyAsrUseInternalVadPref: StateFlow<Boolean> = preferencesManager.vjTinyAsrUseInternalVad
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val vjTinyAsrThreadsPref: StateFlow<Int> = preferencesManager.vjTinyAsrThreads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PreferencesManager.VJ_TINYASR_THREADS_DEFAULT)
 
     // AI Note Refinement state & preferences
     data class PreRefineSnapshot(
@@ -557,6 +580,7 @@ class EditorViewModel(
             _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
                 com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
             )
+            _tinyAsrAssetStatus.value = vjApp.modelAssetManager.getTinyAsrAssetStatus()
         }
 
         // Load persisted keyboard layout from DataStore
@@ -2635,12 +2659,141 @@ class EditorViewModel(
         viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjAutoRetryOffline(autoRetry) }
     }
 
+    fun setVjTinyAsrBeamSize(beamSize: Int) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjTinyAsrBeamSize(beamSize) }
+    }
+
+    fun setVjTinyAsrPunctuation(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjTinyAsrPunctuation(enabled) }
+    }
+
+    fun setVjTinyAsrAutoParagraph(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjTinyAsrAutoParagraph(enabled) }
+    }
+
+    fun setVjTinyAsrUseInternalVad(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjTinyAsrUseInternalVad(enabled) }
+    }
+
+    fun setVjTinyAsrThreads(threads: Int) {
+        viewModelScope.launch(Dispatchers.IO) { preferencesManager.setVjTinyAsrThreads(threads) }
+    }
+
+    fun downloadTinyAsrComponent(
+        component: com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent
+    ) {
+        tinyAsrDownloadJobs[component]?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val result = vjApp.tinyAsrModelDownloader.downloadComponent(component)
+            refreshVoiceModels()
+            withContext(Dispatchers.Main) {
+                when (result) {
+                    is com.example.engine.voicejournal.tinyasr.DownloadResult.Success -> {
+                        android.widget.Toast.makeText(
+                            getApplication(),
+                            "${component.installedFileName} downloaded.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is com.example.engine.voicejournal.tinyasr.DownloadResult.Failed -> {
+                        android.widget.Toast.makeText(
+                            getApplication(),
+                            result.userMessage,
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    is com.example.engine.voicejournal.tinyasr.DownloadResult.Cancelled -> Unit
+                }
+            }
+        }
+        tinyAsrDownloadJobs[component] = job
+    }
+
+    fun cancelTinyAsrDownload(
+        component: com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent
+    ) {
+        tinyAsrDownloadJobs.remove(component)?.cancel()
+        vjApp.tinyAsrModelDownloader.cancelDownload(component)
+    }
+
+    fun importTinyAsrComponent(
+        component: com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent,
+        uri: Uri
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val tinyType = com.example.engine.voicejournal.VoiceJournalEngineType.TINY_ASR_BN
+            _modelImportProgress.value = _modelImportProgress.value + (tinyType to (0.05f to "Importing ${component.installedFileName}…"))
+            val result = vjApp.modelAssetManager.importTinyAsrComponentFromUri(
+                component = component,
+                uri = uri,
+                onProgress = { progress, message ->
+                    _modelImportProgress.value = _modelImportProgress.value + (tinyType to (progress to message))
+                }
+            )
+            _modelImportProgress.value = _modelImportProgress.value - tinyType
+            result.onSuccess {
+                vjApp.tinyAsrModelDownloader.resetErrorState(component)
+                refreshVoiceModels()
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "${component.installedFileName} imported.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "Import failed: ${err.message}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun deleteTinyAsrComponent(
+        component: com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            vjApp.modelAssetManager.deleteTinyAsrComponent(component)
+            vjApp.tinyAsrModelDownloader.resetErrorState(component)
+            refreshVoiceModels()
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "${component.installedFileName} deleted.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun deleteAllTinyAsrModels() {
+        viewModelScope.launch(Dispatchers.IO) {
+            vjApp.modelAssetManager.deleteAllTinyAsrModels()
+            com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent.entries.forEach {
+                vjApp.tinyAsrModelDownloader.resetErrorState(it)
+            }
+            refreshVoiceModels()
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "TinyASR BN files deleted.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     fun refreshVoiceModels() {
         viewModelScope.launch(Dispatchers.IO) {
             _hasGeminiApiKey.value = vjApp.secureKeyStore.hasGeminiApiKey()
             _sherpaModelInfo.value = vjApp.modelAssetManager.inspectModel(
                 com.example.engine.voicejournal.VoiceJournalEngineType.SHERPA_ZIPFORMER_BN
             )
+            _tinyAsrAssetStatus.value = vjApp.modelAssetManager.getTinyAsrAssetStatus()
             vjApp.voiceJournalEngineRegistry.refreshReadiness()
             vjApp.pendingTranscriptionQueue.ensureLoaded()
         }

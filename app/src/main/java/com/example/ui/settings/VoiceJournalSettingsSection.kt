@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -74,6 +75,9 @@ import com.example.engine.voicejournal.InstalledModelInfo
 import com.example.engine.voicejournal.VoiceJournalEngineType
 import com.example.engine.voicejournal.queue.PendingJobStatus
 import com.example.engine.voicejournal.queue.PendingTranscriptionJob
+import com.example.engine.voicejournal.tinyasr.ComponentDownloadState
+import com.example.engine.voicejournal.tinyasr.TinyAsrAssetComponent
+import com.example.engine.voicejournal.tinyasr.TinyAsrAssetStatus
 import kotlinx.coroutines.launch
 
 @Composable
@@ -90,6 +94,13 @@ fun VoiceJournalSettingsSection(
     autoRetryOffline: Boolean,
     pendingJobs: List<PendingTranscriptionJob>,
     sherpaModelInfo: InstalledModelInfo?,
+    tinyAsrAssetStatus: TinyAsrAssetStatus?,
+    tinyAsrDownloadStates: Map<TinyAsrAssetComponent, ComponentDownloadState>,
+    tinyAsrBeamSize: Int,
+    tinyAsrPunctuation: Boolean,
+    tinyAsrAutoParagraph: Boolean,
+    tinyAsrUseInternalVad: Boolean,
+    tinyAsrThreads: Int,
     modelImportProgress: Map<VoiceJournalEngineType, Pair<Float, String>>,
     onSelectEngine: (VoiceJournalEngineType) -> Unit,
     onSaveGeminiKey: (String) -> Unit,
@@ -105,6 +116,16 @@ fun VoiceJournalSettingsSection(
     onImportModelZip: (VoiceJournalEngineType, Uri) -> Unit,
     onImportModelTree: (VoiceJournalEngineType, Uri) -> Unit,
     onDeleteModel: (VoiceJournalEngineType) -> Unit,
+    onDownloadTinyAsrComponent: (TinyAsrAssetComponent) -> Unit,
+    onCancelTinyAsrDownload: (TinyAsrAssetComponent) -> Unit,
+    onImportTinyAsrComponent: (TinyAsrAssetComponent, Uri) -> Unit,
+    onDeleteTinyAsrComponent: (TinyAsrAssetComponent) -> Unit,
+    onDeleteAllTinyAsrModels: () -> Unit,
+    onTinyAsrBeamSizeChange: (Int) -> Unit,
+    onTinyAsrPunctuationChange: (Boolean) -> Unit,
+    onTinyAsrAutoParagraphChange: (Boolean) -> Unit,
+    onTinyAsrUseInternalVadChange: (Boolean) -> Unit,
+    onTinyAsrThreadsChange: (Int) -> Unit,
     onRetryAllPendingJobs: () -> Unit,
     onClearFailedJobs: () -> Unit,
     onRefreshModels: () -> Unit
@@ -180,6 +201,7 @@ fun VoiceJournalSettingsSection(
                     VoiceJournalEngineType.entries.forEach { engineType ->
                         val icon = when (engineType) {
                             VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
+                            VoiceJournalEngineType.TINY_ASR_BN -> Icons.Default.GraphicEq
                             VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
                         }
                         FilterChip(
@@ -392,7 +414,33 @@ fun VoiceJournalSettingsSection(
             onDeleteClick = { modelToDelete = VoiceJournalEngineType.SHERPA_ZIPFORMER_BN }
         )
 
-        // 5. Silence Trimming & Audio Controls
+        // 4. Offline Engine: Telegram TinyASR BN (Dedicated multi-component card)
+        TinyAsrSettingsCard(
+            status = readinessMap[VoiceJournalEngineType.TINY_ASR_BN]
+                ?: EngineReadinessStatus.MissingRuntime("TinyASR native runtime is not bundled yet."),
+            assetStatus = tinyAsrAssetStatus,
+            downloadStates = tinyAsrDownloadStates,
+            folderImportProgress = modelImportProgress[VoiceJournalEngineType.TINY_ASR_BN],
+            beamSize = tinyAsrBeamSize,
+            punctuationEnabled = tinyAsrPunctuation,
+            autoParagraphEnabled = tinyAsrAutoParagraph,
+            useInternalVad = tinyAsrUseInternalVad,
+            threads = tinyAsrThreads,
+            context = context,
+            onDownloadComponent = onDownloadTinyAsrComponent,
+            onCancelDownload = onCancelTinyAsrDownload,
+            onImportComponentUri = onImportTinyAsrComponent,
+            onImportFolder = { uri -> onImportModelTree(VoiceJournalEngineType.TINY_ASR_BN, uri) },
+            onDeleteComponent = onDeleteTinyAsrComponent,
+            onDeleteAll = onDeleteAllTinyAsrModels,
+            onBeamSizeChange = onTinyAsrBeamSizeChange,
+            onPunctuationChange = onTinyAsrPunctuationChange,
+            onAutoParagraphChange = onTinyAsrAutoParagraphChange,
+            onUseInternalVadChange = onTinyAsrUseInternalVadChange,
+            onThreadsChange = onTinyAsrThreadsChange
+        )
+
+        // 5. Audio Cleanup & Offline Retry Controls (Silence Trimmer removed from UI & disabled globally)
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -404,60 +452,16 @@ fun VoiceJournalSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Silence Trimming & Audio",
+                    text = "Audio & Offline Retry",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                ToggleRow(
-                    title = "Trim long thinking pauses",
-                    subtitle = "Removes extended silence before transcription",
-                    checked = silenceTrimEnabled,
-                    onCheckedChange = onSilenceTrimEnabledChange
+                Text(
+                    text = "Silence trimming is disabled globally to preserve every word. TinyASR uses its built-in VAD automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                if (silenceTrimEnabled) {
-                    Column {
-                        Text(
-                            text = "Min silence gap: ${minSilenceMs} ms",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Slider(
-                            value = minSilenceMs.toFloat(),
-                            onValueChange = { onMinSilenceMsChange(it.toInt()) },
-                            valueRange = 500f..4000f
-                        )
-                    }
-
-                    Column {
-                        Text(
-                            text = "Keep padding around speech: ${keepPaddingMs} ms",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Slider(
-                            value = keepPaddingMs.toFloat(),
-                            onValueChange = { onKeepPaddingMsChange(it.toInt()) },
-                            valueRange = 100f..800f
-                        )
-                    }
-
-                    Column {
-                        Text(
-                            text = "RMS threshold: ${String.format("%.3f", rmsThreshold)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Slider(
-                            value = rmsThreshold,
-                            onValueChange = { onRmsThresholdChange(it) },
-                            valueRange = 0.005f..0.15f
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
                 ToggleRow(
                     title = "Delete audio after saving transcript",
@@ -723,7 +727,7 @@ private fun OfflineModelCard(
 private fun ReadinessDotBadge(status: EngineReadinessStatus) {
     val (label, color) = when (status) {
         is EngineReadinessStatus.Ready -> "Ready" to Color(0xFF2E7D32)
-        is EngineReadinessStatus.LowMemoryWarning -> "Low RAM" to Color(0xFFF9A825)
+        is EngineReadinessStatus.LowMemoryWarning -> "Low Memory" to Color(0xFFF9A825)
         is EngineReadinessStatus.MissingApiKey -> "No Key" to Color(0xFFD32F2F)
         is EngineReadinessStatus.MissingModel -> "Model Missing" to Color(0xFFF57C00)
         is EngineReadinessStatus.MissingRuntime -> "No Runtime" to Color(0xFFD32F2F)

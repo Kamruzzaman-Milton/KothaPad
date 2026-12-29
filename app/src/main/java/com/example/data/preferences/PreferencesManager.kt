@@ -288,6 +288,13 @@ class PreferencesManager(private val context: Context) {
         val KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS = booleanPreferencesKey("vj_delete_audio_after_success")
         val KEY_VJ_AUTO_RETRY_OFFLINE = booleanPreferencesKey("vj_auto_retry_offline")
 
+        // TinyASR Bengali Settings Keys (NON-SECRET ONLY — synced via Universal Backup ZIP v4)
+        val KEY_VJ_TINYASR_BEAM_SIZE = intPreferencesKey("vj_tinyasr_beam_size")
+        val KEY_VJ_TINYASR_PUNCTUATION = booleanPreferencesKey("vj_tinyasr_punctuation")
+        val KEY_VJ_TINYASR_AUTO_PARAGRAPH = booleanPreferencesKey("vj_tinyasr_auto_paragraph")
+        val KEY_VJ_TINYASR_USE_INTERNAL_VAD = booleanPreferencesKey("vj_tinyasr_use_internal_vad")
+        val KEY_VJ_TINYASR_THREADS = intPreferencesKey("vj_tinyasr_threads")
+
         // AI Note Refinement Settings Keys (NON-SECRET ONLY — shares Gemini API key from SecureKeyStore)
         val KEY_REFINE_ENABLED = booleanPreferencesKey("refine_enabled")
         val KEY_REFINE_GEMINI_MODEL = stringPreferencesKey("refine_gemini_model")
@@ -307,6 +314,12 @@ class PreferencesManager(private val context: Context) {
         const val VJ_RMS_THRESHOLD_DEFAULT = 0.025f
         const val VJ_RMS_THRESHOLD_MIN = 0.005f
         const val VJ_RMS_THRESHOLD_MAX = 0.15f
+        const val VJ_TINYASR_BEAM_SIZE_DEFAULT = 4
+        const val VJ_TINYASR_BEAM_SIZE_MIN = 1
+        const val VJ_TINYASR_BEAM_SIZE_MAX = 8
+        const val VJ_TINYASR_THREADS_DEFAULT = 0
+        const val VJ_TINYASR_THREADS_MIN = 0
+        const val VJ_TINYASR_THREADS_MAX = 8
 
         val KNOWN_PREF_TYPES: Map<String, PrefType> = mapOf(
             KEY_DICTATION_MODE.name to PrefType.STRING,
@@ -451,6 +464,11 @@ class PreferencesManager(private val context: Context) {
             KEY_VJ_GEMINI_MODEL.name to PrefType.STRING,
             KEY_VJ_DELETE_AUDIO_AFTER_SUCCESS.name to PrefType.BOOLEAN,
             KEY_VJ_AUTO_RETRY_OFFLINE.name to PrefType.BOOLEAN,
+            KEY_VJ_TINYASR_BEAM_SIZE.name to PrefType.INT,
+            KEY_VJ_TINYASR_PUNCTUATION.name to PrefType.BOOLEAN,
+            KEY_VJ_TINYASR_AUTO_PARAGRAPH.name to PrefType.BOOLEAN,
+            KEY_VJ_TINYASR_USE_INTERNAL_VAD.name to PrefType.BOOLEAN,
+            KEY_VJ_TINYASR_THREADS.name to PrefType.INT,
             KEY_REFINE_ENABLED.name to PrefType.BOOLEAN,
             KEY_REFINE_GEMINI_MODEL.name to PrefType.STRING,
             KEY_REFINE_CUSTOM_PROMPT.name to PrefType.STRING,
@@ -715,7 +733,7 @@ class PreferencesManager(private val context: Context) {
         ).name
     }
     val vjSilenceTrimEnabled: Flow<Boolean> = context.dataStore.data.map {
-        it[KEY_VJ_SILENCE_TRIM_ENABLED] ?: true
+        it[KEY_VJ_SILENCE_TRIM_ENABLED] ?: false
     }
     val vjMinSilenceMs: Flow<Int> = context.dataStore.data.map {
         (it[KEY_VJ_MIN_SILENCE_MS] ?: VJ_MIN_SILENCE_MS_DEFAULT)
@@ -762,6 +780,41 @@ class PreferencesManager(private val context: Context) {
     }
     suspend fun setVjAutoRetryOffline(autoRetry: Boolean) = context.dataStore.edit {
         it[KEY_VJ_AUTO_RETRY_OFFLINE] = autoRetry
+    }
+
+    // TinyASR Bengali Flows & Setters
+    val vjTinyAsrBeamSize: Flow<Int> = context.dataStore.data.map {
+        (it[KEY_VJ_TINYASR_BEAM_SIZE] ?: VJ_TINYASR_BEAM_SIZE_DEFAULT)
+            .coerceIn(VJ_TINYASR_BEAM_SIZE_MIN, VJ_TINYASR_BEAM_SIZE_MAX)
+    }
+    val vjTinyAsrPunctuation: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_TINYASR_PUNCTUATION] ?: true
+    }
+    val vjTinyAsrAutoParagraph: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_TINYASR_AUTO_PARAGRAPH] ?: true
+    }
+    val vjTinyAsrUseInternalVad: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_VJ_TINYASR_USE_INTERNAL_VAD] ?: true
+    }
+    val vjTinyAsrThreads: Flow<Int> = context.dataStore.data.map {
+        (it[KEY_VJ_TINYASR_THREADS] ?: VJ_TINYASR_THREADS_DEFAULT)
+            .coerceIn(VJ_TINYASR_THREADS_MIN, VJ_TINYASR_THREADS_MAX)
+    }
+
+    suspend fun setVjTinyAsrBeamSize(beamSize: Int) = context.dataStore.edit {
+        it[KEY_VJ_TINYASR_BEAM_SIZE] = beamSize.coerceIn(VJ_TINYASR_BEAM_SIZE_MIN, VJ_TINYASR_BEAM_SIZE_MAX)
+    }
+    suspend fun setVjTinyAsrPunctuation(enabled: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_TINYASR_PUNCTUATION] = enabled
+    }
+    suspend fun setVjTinyAsrAutoParagraph(enabled: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_TINYASR_AUTO_PARAGRAPH] = enabled
+    }
+    suspend fun setVjTinyAsrUseInternalVad(enabled: Boolean) = context.dataStore.edit {
+        it[KEY_VJ_TINYASR_USE_INTERNAL_VAD] = enabled
+    }
+    suspend fun setVjTinyAsrThreads(threads: Int) = context.dataStore.edit {
+        it[KEY_VJ_TINYASR_THREADS] = threads.coerceIn(VJ_TINYASR_THREADS_MIN, VJ_TINYASR_THREADS_MAX)
     }
 
     // AI Note Refinement Flows & Setters (Non-Secret Preferences Only)

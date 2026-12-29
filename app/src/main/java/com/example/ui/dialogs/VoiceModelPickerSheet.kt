@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,17 +81,22 @@ fun VoiceModelPickerSheet(
                     is EngineReadinessStatus.Ready ->
                         Triple("Ready", Color(0xFF2E7D32), null)
                     is EngineReadinessStatus.LowMemoryWarning ->
-                        Triple("Low RAM (${status.availableMb} MB free)", Color(0xFFF9A825), null)
+                        Triple("Low Memory", Color(0xFFF9A825), null)
                     is EngineReadinessStatus.MissingApiKey ->
                         Triple("Missing API key", Color(0xFFD32F2F), "Configure Key")
                     is EngineReadinessStatus.MissingModel ->
-                        Triple("Model Missing", Color(0xFFF57C00), "Import ZIP")
+                        Triple(
+                            "Model Missing",
+                            Color(0xFFF57C00),
+                            if (engineType == VoiceJournalEngineType.TINY_ASR_BN) "Download / Import" else "Import ZIP"
+                        )
                     is EngineReadinessStatus.MissingRuntime ->
                         Triple("No Runtime", Color(0xFFD32F2F), "Details")
                 }
 
                 val engineIcon = when (engineType) {
                     VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
+                    VoiceJournalEngineType.TINY_ASR_BN -> Icons.Default.GraphicEq
                     VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
                 }
 

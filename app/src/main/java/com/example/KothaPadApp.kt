@@ -42,6 +42,21 @@ class KothaPadApp : Application() {
     val secureKeyStore by lazy { SecureKeyStore(this) }
     val modelAssetManager by lazy { ModelAssetManager(this) }
     val voiceJournalFileManager by lazy { VoiceJournalFileManager(this) }
+    val tinyAsrModelDownloader by lazy {
+        com.example.engine.voicejournal.tinyasr.TinyAsrModelDownloader(
+            modelAssetManager = modelAssetManager,
+            onAssetInstalled = {
+                voiceJournalEngineRegistry.refreshReadiness(VoiceJournalEngineType.TINY_ASR_BN)
+            }
+        )
+    }
+    val tinyAsrEngine by lazy {
+        com.example.engine.voicejournal.tinyasr.TinyAsrEngine(
+            context = this,
+            modelAssetManager = modelAssetManager,
+            preferencesManager = preferencesManager
+        )
+    }
     val geminiTranscriptionEngine by lazy {
         GeminiTranscriptionEngine(
             secureKeyStore = secureKeyStore,
@@ -70,6 +85,9 @@ class KothaPadApp : Application() {
             engineFactories = mapOf(
                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN to {
                     SherpaZipformerEngine(modelAssetManager)
+                },
+                VoiceJournalEngineType.TINY_ASR_BN to {
+                    tinyAsrEngine
                 },
                 VoiceJournalEngineType.GEMINI_API to {
                     geminiTranscriptionEngine

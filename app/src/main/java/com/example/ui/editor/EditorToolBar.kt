@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.Timer
@@ -208,6 +209,7 @@ fun EditorToolBar(
                             }
                             val engineIcon = when (voiceJournalEngine) {
                                 VoiceJournalEngineType.SHERPA_ZIPFORMER_BN -> Icons.Default.Bolt
+                                VoiceJournalEngineType.TINY_ASR_BN -> Icons.Default.GraphicEq
                                 VoiceJournalEngineType.GEMINI_API -> Icons.Default.Cloud
                             }
                             Box(

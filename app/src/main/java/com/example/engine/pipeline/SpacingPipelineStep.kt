@@ -10,8 +10,8 @@ class SpacingPipelineStep(
 
         var text = inputText
 
-        // Remove space before punctuation marks: , . ? ! : ; ।
-        text = text.replace(Regex("\\s+([,.:;?!|।])"), "$1")
+        // Remove horizontal space before punctuation marks: , . ? ! : ; । (preserve newlines/paragraphs)
+        text = text.replace(Regex("[ \\t]+([,.:;?!|।])"), "$1")
 
         // Ensure single space after punctuation if followed by a letter/digit
         text = text.replace(Regex("([,.:;?!|।])([^\\s\\n0-9,.:;?!|।])"), "$1 $2")

@@ -273,6 +273,13 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
     val autoRetryOffline by viewModel.vjAutoRetryOfflinePref.collectAsState()
     val pendingJobs by viewModel.pendingVoiceJournalJobs.collectAsState()
     val sherpaModelInfo by viewModel.sherpaModelInfo.collectAsState()
+    val tinyAsrAssetStatus by viewModel.tinyAsrAssetStatus.collectAsState()
+    val tinyAsrDownloadStates by viewModel.tinyAsrDownloadStates.collectAsState()
+    val tinyAsrBeamSize by viewModel.vjTinyAsrBeamSizePref.collectAsState()
+    val tinyAsrPunctuation by viewModel.vjTinyAsrPunctuationPref.collectAsState()
+    val tinyAsrAutoParagraph by viewModel.vjTinyAsrAutoParagraphPref.collectAsState()
+    val tinyAsrUseInternalVad by viewModel.vjTinyAsrUseInternalVadPref.collectAsState()
+    val tinyAsrThreads by viewModel.vjTinyAsrThreadsPref.collectAsState()
     val modelImportProgress by viewModel.modelImportProgress.collectAsState()
 
     VoiceJournalSettingsSection(
@@ -288,6 +295,13 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
         autoRetryOffline = autoRetryOffline,
         pendingJobs = pendingJobs,
         sherpaModelInfo = sherpaModelInfo,
+        tinyAsrAssetStatus = tinyAsrAssetStatus,
+        tinyAsrDownloadStates = tinyAsrDownloadStates,
+        tinyAsrBeamSize = tinyAsrBeamSize,
+        tinyAsrPunctuation = tinyAsrPunctuation,
+        tinyAsrAutoParagraph = tinyAsrAutoParagraph,
+        tinyAsrUseInternalVad = tinyAsrUseInternalVad,
+        tinyAsrThreads = tinyAsrThreads,
         modelImportProgress = modelImportProgress,
         onSelectEngine = { viewModel.selectVoiceJournalEngine(it) },
         onSaveGeminiKey = { viewModel.saveGeminiApiKey(it) },
@@ -303,6 +317,16 @@ private fun VoiceJournalSettingsHost(viewModel: EditorViewModel) {
         onImportModelZip = { type, uri -> viewModel.importVoiceModelZip(type, uri) },
         onImportModelTree = { type, uri -> viewModel.importVoiceModelTree(type, uri) },
         onDeleteModel = { viewModel.deleteVoiceModel(it) },
+        onDownloadTinyAsrComponent = { viewModel.downloadTinyAsrComponent(it) },
+        onCancelTinyAsrDownload = { viewModel.cancelTinyAsrDownload(it) },
+        onImportTinyAsrComponent = { comp, uri -> viewModel.importTinyAsrComponent(comp, uri) },
+        onDeleteTinyAsrComponent = { viewModel.deleteTinyAsrComponent(it) },
+        onDeleteAllTinyAsrModels = { viewModel.deleteAllTinyAsrModels() },
+        onTinyAsrBeamSizeChange = { viewModel.setVjTinyAsrBeamSize(it) },
+        onTinyAsrPunctuationChange = { viewModel.setVjTinyAsrPunctuation(it) },
+        onTinyAsrAutoParagraphChange = { viewModel.setVjTinyAsrAutoParagraph(it) },
+        onTinyAsrUseInternalVadChange = { viewModel.setVjTinyAsrUseInternalVad(it) },
+        onTinyAsrThreadsChange = { viewModel.setVjTinyAsrThreads(it) },
         onRetryAllPendingJobs = { viewModel.retryAllPendingVoiceJournalJobs() },
         onClearFailedJobs = { viewModel.clearFailedVoiceJournalJobs() },
         onRefreshModels = { viewModel.refreshVoiceModels() }

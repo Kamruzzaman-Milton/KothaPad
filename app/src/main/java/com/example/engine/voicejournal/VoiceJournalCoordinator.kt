@@ -133,7 +133,13 @@ class VoiceJournalCoordinator(
             return Result.failure(IllegalStateException("Voice journal session is already active."))
         }
 
-        val engineType = engineRegistry.selectedEngineType.value
+        val preferredEngine = engineRegistry.selectedEngineType.value
+        val engineType = engineRegistry.resolveRunnableEngineType(preferredEngine)
+        if (engineType != preferredEngine) {
+            _statusToastEvents.tryEmit(
+                "${preferredEngine.displayName} unavailable — using ${engineType.displayName} for this recording."
+            )
+        }
         val sessionId = fileManager.generateSessionId()
         val startResult = recorder.start(sessionId)
         if (startResult.isFailure) {
@@ -237,21 +243,15 @@ class VoiceJournalCoordinator(
                     return@launch
                 }
 
-                // Step 1: Streaming silence trim (or zero-cut wrap when disabled)
-                val trimEnabled = preferencesManager.vjSilenceTrimEnabled.first()
-                val minSilenceMs = preferencesManager.vjMinSilenceMs.first()
-                val keepPaddingMs = preferencesManager.vjKeepPaddingMs.first()
-                val rmsThreshold = preferencesManager.vjRmsThreshold.first()
+                // Step 1: Zero-cut WAV wrap bypass (Silence Trimmer is permanently disabled in runtime flow
+                // so no speech syllables are ever clipped; TinyASR uses Silero VAD internally).
                 val trimmedFile = fileManager.createTrimmedWavFile(sessionId)
 
                 val trimResult = SilenceTrimmer.trim(
                     inputFile = recordedWav,
                     outputWavFile = trimmedFile,
                     config = SilenceTrimConfig(
-                        enabled = trimEnabled,
-                        minSilenceMs = minSilenceMs,
-                        keepPaddingMs = keepPaddingMs,
-                        rmsThreshold = rmsThreshold,
+                        enabled = false,
                         sampleRateHz = recorder.lastSampleRateHz
                     )
                 )
